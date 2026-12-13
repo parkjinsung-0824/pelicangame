@@ -1,0 +1,12 @@
+# 유니티 텍스트 파일은 줄바꿈 자동 맞춤
+* text=auto
+*.cs text diff=csharp
+*.unity text merge=unityyamlmerge eol=lf
+*.prefab text merge=unityyamlmerge eol=lf
+*.mat text merge=unityyamlmerge eol=lf
+*.anim text merge=unityyamlmerge eol=lf
+*.controller text merge=unityyamlmerge eol=lf
+*.meta text eol=lf
+
+
+# 큰 파일(그림·모델)도 일반 Git 으로 올림 (GitHub LFS 무료 용량 1GB 를 넘어서 LFS 안 씀). 100MB 넘는 파일은 없음

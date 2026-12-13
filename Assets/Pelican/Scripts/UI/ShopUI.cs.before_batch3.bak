@@ -1,0 +1,84 @@
+using UnityEngine;
+using UnityEngine.UI;
+
+namespace Pelican
+{
+    /// 상인 배 상점 창: 9칸, 각 칸 오른쪽 위에 가격. 템플릿을 복제해서 채움.
+    public class ShopUI : MonoBehaviour
+    {
+        public static ShopUI I { get; private set; }
+
+        public GameObject root;
+        public RectTransform grid;
+        public GameObject slotTemplate;
+        public Text coinText;
+        public Button closeButton;
+
+        public bool IsOpen { get { return root.activeSelf; } }
+
+        void Awake() { I = this; }
+
+        void Start()
+        {
+            root.SetActive(false);
+            closeButton.onClick.AddListener(Close);
+        }
+
+        public void Open()
+        {
+            root.SetActive(true);
+            GameManager.I.SetUI(true, false);
+            Rebuild();
+        }
+
+        public void Close()
+        {
+            root.SetActive(false);
+            GameManager.I.SetUI(false, false);
+        }
+
+        void Update()
+        {
+            if (!IsOpen) return;
+            var ms = MerchantShip.I;
+            if (ms == null || ms.state != MerchantShip.State.Docked) Close();
+        }
+
+        void Rebuild()
+        {
+            var gm = GameManager.I;
+            var ms = MerchantShip.I;
+            for (int i = grid.childCount - 1; i >= 0; i--) Destroy(grid.GetChild(i).gameObject);
+            coinText.text = "내 코인  " + gm.coins.ToString("N0");
+
+            for (int i = 0; i < ms.stock.Count; i++)
+            {
+                int idx = i;
+                var e = ms.stock[i];
+                var s = Instantiate(slotTemplate, grid);
+                s.SetActive(true);
+                var t = s.GetComponentsInChildren<Text>(true); // Name, Limit, Price
+                int price = ms.PriceOf(e);
+                t[0].text = e.data.displayName;
+                t[1].text = e.data.kind == ItemKind.IslandUpgrade
+                    ? "Lv." + gm.islandLevel + " → " + (gm.islandLevel + 1) + "  ·  남은 " + e.remaining
+                    : "구매 가능 " + e.remaining + " / " + e.data.limitPerVisit;
+                t[2].text = price.ToString("N0");
+                t[2].color = price > gm.coins ? new Color(0.7f, 0.15f, 0.12f) : new Color(0.1f, 0.23f, 0.29f);
+                var btn = s.GetComponent<Button>();
+                btn.interactable = e.remaining > 0;
+                btn.onClick.AddListener(() => { ms.Buy(idx); Rebuild(); });
+                var icon = s.transform.Find("Icon");
+                if (icon != null && e.data.icon != null) { var im = icon.GetComponent<Image>(); im.sprite = e.data.icon; im.color = Color.white; }
+            }
+            for (int i = ms.stock.Count; i < gm.balance.shopSlots; i++)
+            {
+                var s = Instantiate(slotTemplate, grid);
+                s.SetActive(true);
+                var t = s.GetComponentsInChildren<Text>(true);
+                t[0].text = "빈 칸"; t[1].text = ""; t[2].text = "-";
+                s.GetComponent<Button>().interactable = false;
+            }
+        }
+    }
+}

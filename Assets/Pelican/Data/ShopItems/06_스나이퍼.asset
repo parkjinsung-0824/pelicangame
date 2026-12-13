@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8e8d1e38a45ed40429045973a7e66f45, type: 3}
+  m_Name: "06_\uC2A4\uB098\uC774\uD37C"
+  m_EditorClassIdentifier: Assembly-CSharp::Pelican.ShopItemData
+  displayName: Sniper
+  description: Right-click to scope. Uses 8.6mm.
+  kind: 7
+  priceRareUnits: 200
+  fixedPrice: 0
+  limitPerVisit: 1
+  alwaysListed: 0
+  listChance: 1
+  boatSpeed: 15
+  boatStyle: 0
+  seats: 1
+  seatPositions: []
+  draft: 0.15
+  modelScale: {x: 1, y: 1, z: 1}
+  ammoFor: 5
+  prefab: {fileID: 2035940760030739748, guid: b04b9c72c815c46468a95b37c479f20d, type: 3}
+  icon: {fileID: 21300000, guid: 81d76920544490443bc12188f50e8baa, type: 3}

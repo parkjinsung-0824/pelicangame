@@ -1,0 +1,122 @@
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Pelican
+{
+    /// NPC 대사 창 (화면 아래). 좌클릭·스페이스로 다음, 우클릭으로 이전, 선택지는 버튼 또는 1·2 키
+    public class DialogUI : MonoBehaviour
+    {
+        public static DialogUI I { get; private set; }
+
+        string speaker;
+        string[] lines;
+        int idx;
+        System.Action onDone, onA, onB;
+        string choiceA, choiceB;
+        bool open;
+        int openFrame;
+        bool closePending;
+        System.Action pendingCallback;
+        GUIStyle box, nameStyle, textStyle, btn, hint;
+        [Tooltip("글자가 써지는 속도 (초당 글자 수)")] public float charsPerSecond = 28f;
+        float shown; // 지금 줄에서 보이는 글자 수 (채팅 치듯 하나씩)
+
+        /// 지금 글자가 써지는 중인지 (NPC 입이 이때만 움직임)
+        public bool Typing { get { return open && lines != null && idx < lines.Length && shown < lines[idx].Length; } }
+
+        public bool IsOpen { get { return open || closePending; } }
+
+        /// 지금 말하는 NPC (카메라가 얼굴을 확대해서 보여줌). 대화가 완전히 끝나면 비움
+        [System.NonSerialized] public Transform focus;
+
+        void Awake() { I = this; }
+
+        public void Say(string who, string[] text, System.Action done = null)
+        {
+            speaker = who; lines = text; idx = 0; onDone = done; choiceA = choiceB = null; onA = onB = null; shown = 0f;
+            Open();
+        }
+
+        public void Choice(string who, string text, string a, string b, System.Action pickA, System.Action pickB)
+        {
+            speaker = who; lines = new[] { text }; idx = 0; onDone = null; shown = 0f;
+            choiceA = a; choiceB = b; onA = pickA; onB = pickB;
+            Open();
+        }
+
+        void Open()
+        {
+            open = true; closePending = false; openFrame = Time.frameCount;
+            if (GameManager.I != null) GameManager.I.SetUI(true, false);
+        }
+
+        void Close(System.Action cb)
+        {
+            open = false;
+            closePending = true; // 같은 프레임의 E 입력이 다시 말 걸기로 이어지지 않게 다음 프레임에 닫음
+            pendingCallback = cb;
+        }
+
+        void Update()
+        {
+            if (closePending)
+            {
+                closePending = false;
+                if (GameManager.I != null) GameManager.I.SetUI(false, false);
+                var cb = pendingCallback; pendingCallback = null;
+                if (cb != null) cb();
+                if (!open) focus = null; // 이어지는 대사가 없으면 카메라 원래대로
+                return;
+            }
+            if (open && lines != null && idx < lines.Length && shown < lines[idx].Length) shown += Time.unscaledDeltaTime * charsPerSecond;
+            if (!open || Time.frameCount == openFrame) return;
+            var k = Keyboard.current; var m = Mouse.current;
+            if (choiceA != null)
+            {
+                if (k != null && k.digit1Key.wasPressedThisFrame) Close(onA);
+                else if (k != null && k.digit2Key.wasPressedThisFrame) Close(onB);
+                return;
+            }
+            bool next = (k != null && k.spaceKey.wasPressedThisFrame) || (m != null && m.leftButton.wasPressedThisFrame);
+            bool prev = m != null && m.rightButton.wasPressedThisFrame;
+            if (next) Next();
+            else if (prev && idx > 0) { idx--; shown = lines[idx].Length; } // 이전 줄은 이미 읽었으니 한 번에
+        }
+
+        void Next()
+        {
+            // 아직 써지는 중이면 이 줄을 한 번에 다 보여주기만 함
+            if (lines != null && idx < lines.Length && shown < lines[idx].Length) { shown = lines[idx].Length; return; }
+            idx++; shown = 0f;
+            if (idx >= lines.Length) Close(onDone);
+        }
+
+        void OnGUI()
+        {
+            if (!open || lines == null || idx >= lines.Length) return;
+            if (box == null)
+            {
+                box = new GUIStyle(GUI.skin.box);
+                nameStyle = new GUIStyle(GUI.skin.label) { font = UITheme.Font, fontSize = 30, alignment = TextAnchor.MiddleLeft };
+                nameStyle.normal.textColor = UITheme.Orange;
+                textStyle = new GUIStyle(GUI.skin.label) { font = UITheme.Font, fontSize = 30, wordWrap = true };
+                textStyle.normal.textColor = UITheme.Cream;
+                btn = new GUIStyle(GUI.skin.button) { font = UITheme.Font, fontSize = 28 };
+                hint = new GUIStyle(GUI.skin.label) { font = UITheme.Font, fontSize = 20, alignment = TextAnchor.LowerRight };
+                hint.normal.textColor = new Color(1f, 0.96f, 0.86f, 0.6f);
+            }
+            float w = Mathf.Min(900f, Screen.width - 40f), h = 190f;
+            var r = new Rect((Screen.width - w) * 0.5f, Screen.height - h - 30f, w, h);
+            // 깔끔한 반투명 어두운 상자 + 얇은 주황 테두리, 이름은 상자 안 왼쪽 위 주황 글씨
+            UITheme.RoundRect(r, UITheme.Navy, 6f, 2f, UITheme.Orange);
+            if (!string.IsNullOrEmpty(speaker)) GUI.Label(new Rect(r.x + 24, r.y + 12, w - 48, 40), speaker, nameStyle);
+            GUI.Label(new Rect(r.x + 24, r.y + 56, w - 48, 100), lines[idx].Substring(0, Mathf.Clamp((int)shown, 0, lines[idx].Length)), textStyle);
+            if (choiceA != null)
+            {
+                if (GUI.Button(new Rect(r.x + 20, r.y + h - 58, 200, 44), "1. " + choiceA, btn)) Close(onA);
+                if (GUI.Button(new Rect(r.x + 240, r.y + h - 58, 200, 44), "2. " + choiceB, btn)) Close(onB);
+            }
+            else GUI.Label(new Rect(r.x, r.y, w - 16, h - 8), (idx > 0 ? "[우클릭] 이전   " : "") + "[좌클릭 / 스페이스] 다음", hint);
+        }
+    }
+}

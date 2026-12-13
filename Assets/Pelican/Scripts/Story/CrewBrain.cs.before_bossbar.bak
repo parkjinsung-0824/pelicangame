@@ -1,0 +1,41 @@
+using UnityEngine;
+
+namespace Pelican
+{
+    /// 해적 선원: 평소엔 서 있다가 싸움이 시작되면 쫓아와서 때림
+    public class CrewBrain : QuestBrain
+    {
+        public Vector3 home;
+        public bool fighting;
+
+        public void StartFight()
+        {
+            fighting = true;
+            var p = Player;
+            float hp = Mathf.Max(120f, (p != null ? p.ShakeDps : 20f) * StoryManager.I.crewHpShakeSeconds);
+            C.maxHp = hp; C.hp = hp;
+        }
+
+        public override void Tick(float dt)
+        {
+            var p = Player;
+            if (p == null) return;
+            if (!fighting) { C.FaceTo(p.transform.position, dt); return; }
+            float d = Flat(p.transform.position, transform.position);
+            if (d > 1.2f) C.Walk(KeepOnIsland(p.transform.position, home), StoryManager.I.crewSpeed, dt);
+            else C.FaceTo(p.transform.position, dt);
+            TryAttackPlayer(1.4f, StoryManager.I.crewHitPct, 1.2f, dt);
+        }
+
+        public override void OnDamaged(float amount)
+        {
+            if (!fighting) StoryManager.I.StartPirateFight(); // 먼저 물어도 싸움 시작
+        }
+
+        public override void OnKilled()
+        {
+            var npc = GetComponent<QuestNPC>(); if (npc != null) npc.enabled = false;
+            StoryManager.I.OnCrewKilled();
+        }
+    }
+}

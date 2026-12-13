@@ -1,0 +1,140 @@
+using System.Collections;
+using UnityEngine;
+
+namespace Pelican
+{
+    /// 연못: 생물(시체)을 넣으면 코인이 나오고, 코인을 넣으면 도박. 나오는 건 전부 내(펠리컨) 근처로 튀어나옴
+    [RequireComponent(typeof(Collider))]
+    public class Pond : MonoBehaviour
+    {
+        [Tooltip("코인이 튀어나오는 거리 (플레이어가 없을 때 연못 중심 기준)")] public float exitRadius = 2.3f;
+        [Tooltip("도박 결과가 나오기까지 기다리는 시간 (초)")] public float gambleDelay = 3f;
+        [Tooltip("연못 바깥 가장자리에서 몇 m 더 나가서 떨어지는지")] public float outsideMargin = 0.8f;
+
+        bool busy;          // 도박 결과 기다리는 중 → 그동안 연못에 아무것도 못 넣음
+        float outerRadius = -1f;
+
+        void OnTriggerStay(Collider other)
+        {
+            var w = other.GetComponentInParent<WorldItem>();
+            if (w == null || !w.OnGround) return;
+            var gm = GameManager.I;
+            if (busy) { Eject(w); return; } // 도박 중엔 넣은 걸 밖으로 튕겨냄
+            if (w.kind == ItemKind.Bait)
+            {
+                if (StoryManager.I != null) StoryManager.I.OnBaitUsed(w.baitIsland);
+                Consume(w);
+                gm.UpgradeIsland();
+                gm.Toast("미끼를 넣었다! 집 섬 Lv." + gm.islandLevel + " — 더 희귀한 물고기가 집 근처에도 나타난다");
+                return;
+            }
+            if (w.kind == ItemKind.Corpse && w.creature != null)
+            {
+                int v = w.creature.Price;
+                string n = w.creature.data.displayName;
+                Consume(w);
+                Pop(v);
+                gm.Toast(n + " → 코인 " + v);
+                Say(n + "\n+" + v.ToString("N0") + "원", new Color(1f, 0.85f, 0.25f));
+            }
+            else if (w.kind == ItemKind.Coin)
+            {
+                int amt = w.coinAmount;
+                Consume(w);
+                busy = true;
+                StartCoroutine(Gamble(amt));
+            }
+        }
+
+        // 도박: 몇 초 기다렸다가 결과가 뿅 하고 튀어나옴
+        IEnumerator Gamble(int amt)
+        {
+            var gm = GameManager.I;
+            float mult = gm.balance.RollGamble();
+            yield return new WaitForSeconds(gambleDelay);
+            busy = false;
+            if (mult < 0f) { PopItem(amt); yield break; } // 가격에 맞는 아이템
+            int result = Mathf.RoundToInt(amt * mult);
+            string head = "×" + mult.ToString("0.#") + "  " + amt.ToString("N0") + " → " + result.ToString("N0") + "원";
+            if (result > 0) { Pop(result); Say(head, mult >= 1f ? new Color(0.45f, 1f, 0.45f) : Color.white); }
+            else Say(head, new Color(1f, 0.35f, 0.3f));
+            gm.Toast("도박 ×" + mult.ToString("0.#") + " → 코인 " + amt + " → " + result);
+        }
+
+        static void Consume(WorldItem w)
+        {
+            w.held = true; // 같은 프레임 중복 처리 방지
+            Destroy(w.gameObject);
+        }
+
+        /// 넣은 돈으로 살 수 있는 상점 아이템 중 하나가 무작위로 튀어나옴 (섬 업그레이드 제외). 살 수 있는 게 없으면 동전이 그대로 돌아옴
+        void PopItem(int amount)
+        {
+            var gm = GameManager.I;
+            var B = gm.balance;
+            var can = new System.Collections.Generic.List<ShopItemData>();
+            foreach (var d in gm.database.shopItems)
+            {
+                if (d == null || d.kind == ItemKind.IslandUpgrade || d.kind == ItemKind.Boat || d.kind == ItemKind.Map || d.kind == ItemKind.Bait) continue;
+                int price = Mathf.RoundToInt(d.priceRareUnits * B.RareUnit);
+                if (price <= amount) can.Add(d);
+            }
+            if (can.Count == 0) { Pop(amount); Say(amount.ToString("N0") + " → " + amount.ToString("N0") + "원", Color.white); return; }
+            int k = Random.Range(0, can.Count);
+            Vector3 vel;
+            Vector3 pos = ExitPos(out vel);
+            var w = gm.SpawnShopItem(can[k], pos);
+            if (w != null && w.rb != null) w.rb.linearVelocity = vel;
+            Say(amount.ToString("N0") + "원 → " + can[k].displayName, new Color(0.5f, 0.85f, 1f));
+        }
+
+        /// 연못 위에 결과 글자 띄우기
+        void Say(string s, Color col)
+        {
+            DamagePopup.SpawnText(transform.position + Vector3.up * 3f, s, col, 2.6f, 3f);
+        }
+
+        /// 튀어나올 자리: 내 위치에서 가장 가까운 연못 바깥 (돌 테두리 밖)
+        Vector3 ExitPos(out Vector3 vel)
+        {
+            if (outerRadius < 0f)
+            {
+                outerRadius = exitRadius;
+                var par = transform.parent != null ? transform.parent : transform;
+                foreach (var c in par.GetComponentsInChildren<Collider>())
+                    if (!c.isTrigger) outerRadius = Mathf.Max(outerRadius, Mathf.Max(c.bounds.extents.x, c.bounds.extents.z));
+            }
+            Vector3 center = transform.position;
+            Vector3 dir = Vector3.forward;
+            var gm = GameManager.I;
+            if (gm != null && gm.player != null)
+            {
+                Vector3 d = gm.player.transform.position - center; d.y = 0f;
+                if (d.sqrMagnitude > 0.01f) dir = d.normalized;
+            }
+            Vector3 p = center + dir * (outerRadius + outsideMargin);
+            RaycastHit hit;
+            if (Physics.Raycast(p + Vector3.up * 15f, Vector3.down, out hit, 40f, ~0, QueryTriggerInteraction.Ignore)) p.y = hit.point.y + 0.6f;
+            else p.y = center.y + 1f;
+            vel = dir * 1.5f + Vector3.up * 2.5f; // 바깥쪽으로 살짝 뿅
+            return p;
+        }
+
+        /// 도박 중에 넣은 건 연못 밖으로 다시 튕겨냄
+        void Eject(WorldItem w)
+        {
+            Vector3 vel;
+            w.transform.position = ExitPos(out vel);
+            if (w.rb != null) w.rb.linearVelocity = vel;
+        }
+
+        void Pop(int amount)
+        {
+            if (amount <= 0) return;
+            Vector3 vel;
+            Vector3 pos = ExitPos(out vel);
+            var w = GameManager.I.SpawnCoins(pos, amount);
+            w.rb.linearVelocity = vel;
+        }
+    }
+}

@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8e8d1e38a45ed40429045973a7e66f45, type: 3}
+  m_Name: "07_\uC2A4\uD14C\uB85C\uC774\uB4DC"
+  m_EditorClassIdentifier: Assembly-CSharp::Pelican.ShopItemData
+  displayName: Steroid
+  description: Grow much stronger, for good.
+  kind: 10
+  priceRareUnits: 100
+  fixedPrice: 0
+  limitPerVisit: 1
+  alwaysListed: 1
+  listChance: 1
+  boatSpeed: 15
+  boatStyle: 0
+  seats: 1
+  seatPositions: []
+  draft: 0.15
+  modelScale: {x: 1, y: 1, z: 1}
+  ammoFor: 5
+  prefab: {fileID: 2238049979319712572, guid: 1cf0896fb99474344b5223ea43cc4e35, type: 3}
+  icon: {fileID: 21300000, guid: b97677893c0182c4aa236c1605117551, type: 3}

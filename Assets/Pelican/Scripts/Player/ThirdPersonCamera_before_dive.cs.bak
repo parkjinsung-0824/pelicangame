@@ -1,0 +1,143 @@
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Pelican
+{
+    /// 3인칭 카메라. 마우스를 움직이면 회전.
+    /// 생물을 잡고 흔드는 동안은 마우스가 흔들기에 쓰이므로 회전하지 않음.
+    /// 스나이퍼를 들고 우클릭하면 줌 (우클릭 다른 용도는 미정).
+    public class ThirdPersonCamera : MonoBehaviour
+    {
+        public Transform target;
+        public float distance = 6f;
+        public float focusHeight = 1.2f;
+        public float sensitivity = 0.12f;
+        public float minPitch = -10f, maxPitch = 70f;
+        public float normalFov = 60f, sniperFov = 20f;
+        [Tooltip("생물을 흔드는 동안 카메라 회전 잠금")] public bool lockWhileShaking = true;
+        [Header("마우스 휠 확대")]
+        [Tooltip("최대로 확대했을 때 거리 배율 (1 = 원래 화면)")] public float minZoom = 0.3f;
+        [Tooltip("휠 한 칸당 확대 정도")] public float zoomStep = 0.1f;
+
+        float yaw, pitch = 20f;
+        float wheelZoom = 1f, zoomSm = 1f; // 1 = 원래 화면(최소 확대)
+        Camera cam;
+        PelicanStats stats;
+        PelicanInteractor inter;
+        PelicanRagdoll rag;
+        [Header("죽었을 때")]
+        [Tooltip("죽은 몸 주위를 도는 속도 (도/초)")] public float deathOrbitSpeed = 12f;
+        [Tooltip("죽은 몸을 내려다보는 각도")] public float deathPitch = 28f;
+        [Tooltip("죽은 몸에서 떨어진 거리 배율 (평소 거리 기준)")] public float deathDistanceMult = 0.85f;
+        Vector3 deathFocus; bool wasDead;
+        [Header("NPC 대화")]
+        [Tooltip("대화할 때 얼굴까지 거리 (NPC 키 배율)")] public float talkDistance = 0.36f;
+        [Tooltip("카메라를 얼굴보다 얼마나 아래에 둘지 (NPC 키 배율) → 아래에서 올려다보는 각도")] public float talkLow = 0.24f;
+        [Tooltip("대화 카메라로 바뀌는 시간 (초). 0 = 바로 전환")] public float talkBlendTime = 0f;
+        [Tooltip("정면에서 펠리컨 쪽으로 돌아간 각도")] public float talkSideAngle = 20f;
+        float talkBlend; Vector3 talkPos; Quaternion talkRot = Quaternion.identity;
+        Transform talkFocus, talkHead; float talkHeight, talkFov = 60f;
+
+        void Start()
+        {
+            cam = GetComponent<Camera>();
+            if (target != null)
+            {
+                yaw = target.eulerAngles.y;
+                stats = target.GetComponent<PelicanStats>();
+                inter = target.GetComponent<PelicanInteractor>();
+                rag = target.GetComponent<PelicanRagdoll>();
+            }
+        }
+
+        void LateUpdate()
+        {
+            if (target == null) return;
+            // 죽었을 때: 쓰러진 몸 주위를 천천히 돌면서 보여줌
+            if (stats != null && stats.IsDead)
+            {
+                float sd = stats.size;
+                Vector3 body = rag != null ? rag.BodyPosition : target.position;
+                if (!wasDead) { deathFocus = body; wasDead = true; }
+                deathFocus = Vector3.Lerp(deathFocus, body, 1f - Mathf.Exp(-4f * Time.unscaledDeltaTime));
+                yaw += deathOrbitSpeed * Time.unscaledDeltaTime;
+                pitch = Mathf.Lerp(pitch, deathPitch, 1f - Mathf.Exp(-2f * Time.unscaledDeltaTime));
+                var drot = Quaternion.Euler(pitch, yaw, 0);
+                Vector3 want = deathFocus + Vector3.up * (0.3f * sd) - drot * Vector3.forward * (distance * Mathf.Sqrt(sd) * deathDistanceMult);
+                transform.position = Vector3.Lerp(transform.position, want, 1f - Mathf.Exp(-5f * Time.unscaledDeltaTime));
+                transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(deathFocus + Vector3.up * (0.3f * sd) - transform.position), 1f - Mathf.Exp(-6f * Time.unscaledDeltaTime));
+                if (cam != null) cam.fieldOfView = Mathf.Lerp(cam.fieldOfView, normalFov, 5f * Time.unscaledDeltaTime);
+                return;
+            }
+            wasDead = false;
+            var gm = GameManager.I;
+            bool blocked = gm != null && gm.inputBlocked;
+            var m = Mouse.current;
+            bool shaking = lockWhileShaking && inter != null && inter.Shaking;
+            if (!blocked && m != null && !shaking)
+            {
+                var d = m.delta.ReadValue();
+                yaw += d.x * sensitivity;
+                pitch = Mathf.Clamp(pitch - d.y * sensitivity, minPitch, maxPitch);
+            }
+            // 휠: 위로 굴리면 확대, 아래로 굴리면 원래 화면까지 축소
+            if (!blocked && m != null)
+            {
+                float wheel = m.scroll.ReadValue().y;
+                if (Mathf.Abs(wheel) > 0.01f) wheelZoom = Mathf.Clamp(wheelZoom - Mathf.Sign(wheel) * zoomStep, minZoom, 1f);
+            }
+            zoomSm = Mathf.Lerp(zoomSm, wheelZoom, 1f - Mathf.Exp(-12f * Time.unscaledDeltaTime));
+            float s = stats != null ? stats.size : 1f;
+            bool zoom = !blocked && m != null && m.rightButton.isPressed && inter != null && inter.HoldingSniper && stats != null && !stats.InWater;
+            if (cam != null) cam.fieldOfView = Mathf.Lerp(cam.fieldOfView, zoom ? sniperFov : normalFov, 10f * Time.unscaledDeltaTime);
+
+            var rot = Quaternion.Euler(pitch, yaw, 0);
+            Vector3 focus = target.position + Vector3.up * (focusHeight * s);
+            transform.position = focus - rot * Vector3.forward * (distance * Mathf.Sqrt(s) * zoomSm);
+            transform.rotation = rot;
+            TalkShot();
+        }
+
+        /// NPC 와 대화 중: 말 건 순간 자리를 정해서 대화 내내 카메라 고정. 아래에서 위로 올려다보며 얼굴 클로즈업
+        void TalkShot()
+        {
+            var dlg = DialogUI.I;
+            Transform f = dlg != null && dlg.IsOpen ? dlg.focus : null;
+            if (f != null && f != talkFocus)
+            {
+                talkFocus = f; talkHead = null; talkFov = normalFov;
+                var qn = f.GetComponent<QuestNPC>();
+                // 대화 카메라 자리: NPC 가 그 자리(3m 안)에 있을 때만 씀 (돌아다니는 NPC 가 다른 데서 말하면 자동)
+                if (qn != null && qn.talkCamera != null && (qn.talkCamera.parent == null || (f.position - qn.talkCamera.parent.position).sqrMagnitude < 9f))
+                {
+                    // 씬에 직접 놓아둔 대화 카메라 자리 그대로
+                    talkPos = qn.talkCamera.position; talkRot = qn.talkCamera.rotation;
+                    var tcam = qn.talkCamera.GetComponent<Camera>(); if (tcam != null) talkFov = tcam.fieldOfView;
+                    goto Blend;
+                }
+                foreach (var t in f.GetComponentsInChildren<Transform>()) if (t.name == "Head") { talkHead = t; break; }
+                var rs = f.GetComponentsInChildren<Renderer>();
+                talkHeight = 1.8f;
+                if (rs.Length > 0) { Bounds b = rs[0].bounds; foreach (var r in rs) b.Encapsulate(r.bounds); talkHeight = Mathf.Max(0.5f, b.size.y); }
+                float h = talkHeight;
+                Vector3 face = talkHead != null ? talkHead.position + Vector3.up * (0.12f * h) : f.position + Vector3.up * (0.85f * h);
+                Vector3 fwd = f.forward; fwd.y = 0f; if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.forward; fwd.Normalize();
+                float side = target != null && Vector3.Dot(target.position - f.position, f.right) < 0f ? -1f : 1f;
+                Vector3 dir = Quaternion.AngleAxis(talkSideAngle * side, Vector3.up) * fwd;
+                talkPos = face + dir * (talkDistance * h) - Vector3.up * (talkLow * h);
+                float g = Spawner.I != null ? Spawner.I.GroundY(talkPos) : f.position.y;
+                talkPos.y = Mathf.Max(talkPos.y, g + 0.3f); // 땅 속으로 안 들어가게
+                talkRot = Quaternion.LookRotation(face - talkPos);
+            }
+            Blend:
+            if (f == null) talkFocus = null;
+            if (talkBlendTime <= 0f) talkBlend = f != null ? 1f : 0f;
+            else talkBlend = Mathf.MoveTowards(talkBlend, f != null ? 1f : 0f, Time.unscaledDeltaTime / talkBlendTime);
+            if (talkBlend <= 0f) return;
+            float k = Mathf.SmoothStep(0f, 1f, talkBlend);
+            transform.position = Vector3.Lerp(transform.position, talkPos, k);
+            transform.rotation = Quaternion.Slerp(transform.rotation, talkRot, k);
+            if (cam != null) cam.fieldOfView = Mathf.Lerp(cam.fieldOfView, talkFov, k);
+        }
+    }
+}

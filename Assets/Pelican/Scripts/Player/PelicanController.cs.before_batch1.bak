@@ -1,0 +1,178 @@
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Pelican
+{
+    /// WASD 이동 (카메라 기준). 섬 밖에서는 수면(y=0)에 떠 있고, 날 수 없음. 보이지 않는 벽으로 이동 제한.
+    [RequireComponent(typeof(CharacterController))]
+    public class PelicanController : MonoBehaviour
+    {
+        public Transform cam;
+        public float moveSpeed = 5f;
+        [Range(0.1f, 2f)] public float landSpeedMult = 0.8f;
+        public float turnSpeed = 10f;
+        [Tooltip("Shift 누르고 있으면 이동 속도 배율 (땅 위에서만)")] public float runSpeedMult = 1.6f;
+
+        /// 지금 달리는 중인지 (Shift + 이동 + 땅 위)
+        public bool Running { get; private set; }
+        [Tooltip("스페이스바 점프 힘 (크기에 따라 조금 커짐)")] public float jumpSpeed = 5f;
+        [Tooltip("물에 떠 있을 때 발 기준으로 몸이 수면 아래로 잠기는 깊이 (크기 1 기준). 클수록 깊이 잠김")] public float swimDepth = 0.35f;
+
+        /// 물에 떠 있을 때 이 오브젝트(발 위치)의 높이
+        public float FloatY { get { return Sea.Level - swimDepth * (stats != null ? stats.size : 1f); } }
+
+        // ---------- 보트 ----------
+        /// 지금 타고 있는 보트 (없으면 null)
+        public Boat ridingBoat;
+        public bool RidingBoat { get { return ridingBoat != null; } }
+        public bool Boating { get { return RidingBoat; } }
+
+        public void EnterBoat(Boat b)
+        {
+            if (b == null) return;
+            ridingBoat = b;
+            b.rider = this;
+            Teleport(b.SeatPosition, true);
+            transform.rotation = Quaternion.Euler(0f, b.transform.eulerAngles.y, 0f);
+            if (GameManager.I != null) GameManager.I.Toast("보트를 탔다!  WASD 이동   [E] 내리기");
+        }
+
+        /// 보트에서 내림: 가까운 땅이 있으면 땅으로, 없으면 보트 옆 물로
+        public void ExitBoat()
+        {
+            var b = ridingBoat;
+            if (b == null) return;
+            ridingBoat = null;
+            b.rider = null;
+            var sp = Spawner.I;
+            Vector3 c = b.transform.position;
+            Vector3 best = c + b.transform.right * 1.8f;
+            bool land = false;
+            float bestD = float.MaxValue;
+            for (int i = 0; i < 16 && sp != null; i++)
+            {
+                float a = i * Mathf.PI / 8f;
+                Vector3 d = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a));
+                for (float r = 1.5f; r <= 8f; r += 0.5f)
+                {
+                    Vector3 q = c + d * r;
+                    float g = sp.GroundY(q);
+                    if (g > Sea.Level + 0.2f) { if (r < bestD) { bestD = r; best = new Vector3(q.x, g + 0.3f, q.z); land = true; } break; }
+                }
+            }
+            if (!land) best.y = Sea.Level;
+            Teleport(best, true);
+            if (GameManager.I != null) GameManager.I.Toast(land ? "보트에서 내렸다" : "보트에서 뛰어내렸다 (헤엄)");
+        }
+
+        public bool InWater { get; private set; }
+
+        // ---------- 날기 모드 (테스트용, F3) ----------
+        [Header("날기 모드 (F3)")]
+        [Tooltip("켜면 중력 없이 자유롭게 날아다님: WASD 이동, 스페이스 위, 왼쪽 Ctrl 아래, Shift 빠르게")] public bool flyMode;
+        public float flySpeed = 25f;
+        [Tooltip("Shift 누르면 속도 배율")] public float flyBoost = 3f;
+
+        CharacterController cc;
+        PelicanStats stats;
+        float vy;
+        bool onWater;
+
+        void Awake()
+        {
+            cc = GetComponent<CharacterController>();
+            stats = GetComponent<PelicanStats>();
+            if (cam == null && Camera.main != null) cam = Camera.main.transform;
+        }
+
+        void Update()
+        {
+            var sp = Spawner.I;
+            float islandR = sp != null ? sp.islandRadius : 12f;
+            float boundary = sp != null ? sp.boundaryRadius : 45f;
+            Vector3 pos = transform.position;
+            InWater = pos.y < FloatY + 0.08f; // 해수면(y=0) 근처에 떠 있으면 물
+
+            Vector2 input = Vector2.zero;
+            bool jump = false;
+            bool run = false;
+            var gm = GameManager.I;
+            var k = Keyboard.current;
+            var rag = GetComponent<PelicanRagdoll>();
+            bool down = rag != null && rag.IsDown;
+            if (k != null && (gm == null || !gm.inputBlocked) && !down)
+            {
+                if (k.wKey.isPressed) input.y += 1;
+                if (k.sKey.isPressed) input.y -= 1;
+                if (k.dKey.isPressed) input.x += 1;
+                if (k.aKey.isPressed) input.x -= 1;
+                if (k.spaceKey.wasPressedThisFrame) jump = true;
+                if (k.leftShiftKey.isPressed || k.rightShiftKey.isPressed) run = true;
+            }
+
+            Vector3 f = cam != null ? cam.forward : Vector3.forward; f.y = 0; f.Normalize();
+            Vector3 r = cam != null ? cam.right : Vector3.right; r.y = 0; r.Normalize();
+            Vector3 dir = f * input.y + r * input.x;
+            if (dir.sqrMagnitude > 1f) dir.Normalize();
+
+            // 보트 타는 중: 보트만 움직이고 펠리컨은 자리에 앉아 있음
+            if (ridingBoat != null)
+            {
+                ridingBoat.Drive(dir, Time.deltaTime);
+                InWater = false; Running = false; vy = 0f; onWater = false;
+                Teleport(ridingBoat.SeatPosition, true);
+                transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.Euler(0f, ridingBoat.transform.eulerAngles.y, 0f), turnSpeed * Time.deltaTime);
+                return;
+            }
+
+            // 날기 모드: 중력·수면·보이지 않는 벽 없이 자유 비행
+            if (flyMode)
+            {
+                InWater = false; Running = false; vy = 0f; onWater = false;
+                bool blockedIn = gm != null && gm.inputBlocked;
+                Vector3 fv = dir;
+                if (k != null && !blockedIn)
+                {
+                    if (k.spaceKey.isPressed) fv.y += 1f;
+                    if (k.leftCtrlKey.isPressed) fv.y -= 1f;
+                }
+                float fs = flySpeed * (run ? flyBoost : 1f);
+                cc.Move(fv * fs * Time.deltaTime);
+                if (dir.sqrMagnitude > 0.01f)
+                    transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(dir), turnSpeed * Time.deltaTime);
+                return;
+            }
+
+            float size = stats != null ? stats.size : 1f;
+            Running = run && !InWater && dir.sqrMagnitude > 0.01f;
+            float speed = moveSpeed * Mathf.Sqrt(size) * (InWater ? 1f : landSpeedMult) * (Running ? runSpeedMult : 1f);
+
+            if (cc.isGrounded && vy < 0) vy = -1f;
+            vy += Physics.gravity.y * Time.deltaTime;
+            if (jump && (cc.isGrounded || onWater)) vy = jumpSpeed * Mathf.Sqrt(size);
+            Vector3 move = dir * speed;
+            move.y = vy;
+            cc.Move(move * Time.deltaTime);
+
+            // 수면 & 보이지 않는 벽
+            Vector3 p = transform.position;
+            bool changed = false;
+            onWater = false;
+            if (p.y < FloatY) { p.y = FloatY; vy = 0f; changed = true; onWater = true; }
+            var h = new Vector2(p.x, p.z);
+            if (h.magnitude > boundary) { h = h.normalized * boundary; p.x = h.x; p.z = h.y; changed = true; }
+            if (changed) Teleport(p, false);
+
+            if (dir.sqrMagnitude > 0.01f)
+                transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(dir), turnSpeed * Time.deltaTime);
+        }
+
+        public void Teleport(Vector3 p, bool resetVelocity = true)
+        {
+            cc.enabled = false;
+            transform.position = p;
+            cc.enabled = true;
+            if (resetVelocity) vy = 0f;
+        }
+    }
+}

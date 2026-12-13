@@ -1,0 +1,99 @@
+﻿using UnityEngine;
+
+namespace Pelican
+{
+    /// 보트: 상인에게 사면 집 섬 한쪽 물가에 생김. E로 타고 내림.
+    /// 타고 있는 동안은 WASD 보트 이동 + 마우스 화면 돌리기만 됨 (잡기·공격·던지기 불가)
+    public class Boat : Interactable
+    {
+        public static Boat I { get; private set; }
+        [Tooltip("펠리컨이 앉는 자리 (보트 기준)")] public Vector3 seat = new Vector3(0f, 0.25f, -0.2f);
+        [Tooltip("가속 (m/s²)")] public float accel = 10f;
+        [Tooltip("방향 전환 속도")] public float turnSpeed = 2.5f;
+        public PelicanController rider;
+        Vector3 vel;
+
+        protected override void OnEnable() { base.OnEnable(); I = this; }
+
+        public override string Prompt { get { return rider == null ? "[E] 보트 타기" : ""; } }
+
+        public override void Interact(PelicanInteractor who)
+        {
+            if (rider != null || who == null) return;
+            var c = who.GetComponent<PelicanController>();
+            if (c != null) c.EnterBoat(this);
+        }
+
+        public Vector3 SeatPosition { get { return transform.TransformPoint(seat); } }
+
+        /// 타고 있는 펠리컨이 매 프레임 호출: 카메라 기준 WASD 로 이동
+        public void Drive(Vector3 wishDir, float dt)
+        {
+            var B = GameManager.I.balance;
+            Vector3 want = wishDir * B.boatSpeed;
+            vel = Vector3.MoveTowards(vel, want, accel * dt);
+            Vector3 next = transform.position + vel * dt;
+            // 땅에 부딪히면 멈춤
+            var sp = Spawner.I;
+            Vector3 front = next + (vel.sqrMagnitude > 0.01f ? vel.normalized * 1.3f : Vector3.zero);
+            if (sp != null && sp.GroundY(front) > Sea.Level - 0.3f) { vel = Vector3.zero; next = transform.position; }
+            float bob = Mathf.Sin(Time.time * 1.7f) * 0.04f;
+            next.y = Sea.Level + bob;
+            transform.position = next;
+            if (vel.sqrMagnitude > 0.5f)
+            {
+                Vector3 f = vel; f.y = 0f;
+                transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(f), turnSpeed * dt);
+            }
+        }
+
+        void Update()
+        {
+            if (rider == null)
+            {
+                vel = Vector3.MoveTowards(vel, Vector3.zero, accel * Time.deltaTime);
+                Vector3 p = transform.position + vel * Time.deltaTime;
+                p.y = Sea.Level + Mathf.Sin(Time.time * 1.7f) * 0.04f;
+                transform.position = p;
+            }
+        }
+
+        /// 집 섬 한쪽 물가 (상인 배 반대편부터 찾음)
+        public static Vector3 HomeDockPosition()
+        {
+            var sp = Spawner.I;
+            float[] angles = { 180f, 150f, 210f, 120f, 240f, 90f, 270f, 60f, 300f };
+            foreach (var a in angles)
+            {
+                Vector3 d = new Vector3(Mathf.Cos(a * Mathf.Deg2Rad), 0f, Mathf.Sin(a * Mathf.Deg2Rad));
+                for (float r = 15f; r < 90f; r += 1f)
+                {
+                    Vector3 p = d * r;
+                    if (sp == null || sp.GroundY(p) < Sea.Level - 1.2f) return d * (r + 2.5f) + Vector3.up * Sea.Level;
+                }
+            }
+            return new Vector3(-45f, Sea.Level, 0f);
+        }
+
+        /// 보트 만들기 (임시 모델 — 에셋 교체 예정)
+        public static Boat Create(Vector3 pos, Quaternion rot)
+        {
+            var go = new GameObject("보트");
+            go.transform.SetPositionAndRotation(pos, rot);
+            var wood = new Color(0.55f, 0.36f, 0.2f);
+            var dark = new Color(0.38f, 0.24f, 0.13f);
+            var t = go.transform;
+            Placeholder.Part(PrimitiveType.Cube, t, new Vector3(0f, 0.05f, 0f), new Vector3(1.4f, 0.15f, 2.8f), wood);
+            Placeholder.Part(PrimitiveType.Cube, t, new Vector3(0.7f, 0.25f, 0f), new Vector3(0.12f, 0.4f, 2.8f), dark);
+            Placeholder.Part(PrimitiveType.Cube, t, new Vector3(-0.7f, 0.25f, 0f), new Vector3(0.12f, 0.4f, 2.8f), dark);
+            Placeholder.Part(PrimitiveType.Cube, t, new Vector3(0f, 0.25f, -1.4f), new Vector3(1.5f, 0.4f, 0.12f), dark);
+            Placeholder.Part(PrimitiveType.Cube, t, new Vector3(0f, 0.25f, 1.45f), new Vector3(0.9f, 0.4f, 0.4f), dark, new Vector3(0f, 45f, 0f));
+            var col = go.AddComponent<BoxCollider>();
+            col.center = new Vector3(0f, 0.1f, 0f);
+            col.size = new Vector3(1.4f, 0.2f, 2.8f);
+            var b = go.AddComponent<Boat>();
+            b.range = 3.5f;
+            return b;
+        }
+    }
+}

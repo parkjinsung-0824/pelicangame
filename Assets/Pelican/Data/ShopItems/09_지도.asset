@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8e8d1e38a45ed40429045973a7e66f45, type: 3}
+  m_Name: "09_\uC9C0\uB3C4"
+  m_EditorClassIdentifier: Assembly-CSharp::Pelican.ShopItemData
+  displayName: Map
+  description: Shows the way to an island.
+  kind: 12
+  priceRareUnits: 20
+  fixedPrice: 0
+  limitPerVisit: 1
+  alwaysListed: 1
+  listChance: 1
+  boatSpeed: 15
+  boatStyle: 0
+  seats: 1
+  seatPositions: []
+  draft: 0.15
+  modelScale: {x: 1, y: 1, z: 1}
+  ammoFor: 5
+  prefab: {fileID: 2199559970081116597, guid: 10b2cb88fe82ef64c9d3d8a0f1b15d98, type: 3}
+  icon: {fileID: 21300000, guid: 0b66cf653e9ba644a93c95a2dd967fcb, type: 3}

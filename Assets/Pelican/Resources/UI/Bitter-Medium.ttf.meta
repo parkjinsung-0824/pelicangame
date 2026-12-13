@@ -1,0 +1,22 @@
+fileFormatVersion: 2
+guid: 41283c2eb1ce4b645a4b6233f362d2c1
+TrueTypeFontImporter:
+  externalObjects: {}
+  serializedVersion: 4
+  fontSize: 16
+  forceTextureCase: -2
+  characterSpacing: 0
+  characterPadding: 1
+  includeFontData: 1
+  fontNames:
+  - Bitter Thin
+  fallbackFontReferences:
+  - {fileID: 12800000, guid: 729afe5fcfe25634780d28d0a3ca6fa2, type: 3}
+  customCharacters: 
+  fontRenderingMode: 0
+  ascentCalculationMode: 1
+  useLegacyBoundsCalculation: 0
+  shouldRoundAdvanceValue: 1
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 

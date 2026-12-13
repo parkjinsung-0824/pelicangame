@@ -1,0 +1,99 @@
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Pelican
+{
+    /// 인어: 평소엔 가만히. 거절하면 싸움 → 파닥파닥 도망만 다니다가 가끔 노래 (노래 중에 움직이면 데미지)
+    public class MermaidBrain : QuestBrain
+    {
+        public Vector3 home;
+        public bool fighting;
+        public bool singing;
+        float phaseT, noteT, flopT;
+        Transform vis;
+        NPCIdle idle;
+
+        void Start() { vis = transform.Find("Visual"); }
+
+        // 바위에 앉아 있는 동안은 밀려도 그 자리 그대로 (모든 이동이 끝난 뒤 제자리로 되돌림)
+        Vector3 sitPos; bool hasSitPos;
+        void LateUpdate()
+        {
+            if (idle == null) idle = GetComponentInChildren<NPCIdle>();
+            bool sitting = !fighting && C != null && !C.dead && !C.grabbed && idle != null && idle.Sitting;
+            if (!sitting) { hasSitPos = false; return; }
+            if (!hasSitPos) { sitPos = transform.position; hasSitPos = true; }
+            transform.position = sitPos;
+        }
+
+        public void StartFight()
+        {
+            fighting = true; singing = false;
+
+            phaseT = StoryManager.I.mermaidFleeTime;
+            var p = Player;
+            float hp = Mathf.Max(200f, (p != null ? p.ShakeDps : 20f) * StoryManager.I.mermaidHpShakeSeconds);
+            C.maxHp = hp; C.hp = hp;
+        }
+
+        public override void Tick(float dt)
+        {
+            var p = Player;
+            if (!fighting)
+            {
+                if (idle == null) idle = GetComponentInChildren<NPCIdle>();
+                bool sitting = idle != null && idle.Sitting; // 바위에 앉아 있으면 그 방향 그대로 (바위와 꼬리가 안 어긋나게)
+                if (p != null && !sitting) C.FaceTo(p.transform.position, dt);
+                return;
+            }
+            phaseT -= dt;
+            if (singing)
+            {
+                if (p != null) C.FlopFlee(dt, p.transform.position, false); // 노래할 땐 누운 채로 꼬리만 떪
+                noteT -= dt;
+                if (noteT <= 0f) { noteT = 0.25f; QuestFx.Note(transform.position + Vector3.up * 2f); }
+                if (vis != null) vis.localScale = Vector3.one * (1f + Mathf.Sin(Time.time * 12f) * 0.04f);
+                PunishActions(dt);
+                if (phaseT <= 0f)
+                {
+                    singing = false; phaseT = StoryManager.I.mermaidFleeTime;
+                    if (vis != null) vis.localScale = Vector3.one;
+                    GM.Toast("노래가 멈췄다! 지금 물어!");
+                }
+                return;
+            }
+            // 파닥파닥 도망: 일반 생선이 땅 위에서 파닥이는 것과 똑같이 (옆으로 누워 팔딱, 뒤집힘) — 펠리컨 반대쪽으로, 섬 안에서만
+            if (p != null) C.FlopFlee(dt, p.transform.position, true);
+            if (phaseT <= 0f)
+            {
+                singing = true; phaseT = StoryManager.I.mermaidSongTime; noteT = 0f;
+                if (vis != null) { vis.localPosition = Vector3.zero; vis.localRotation = Quaternion.identity; }
+                GM.Toast("인어가 노래를 부른다! 움직이지 마!");
+            }
+        }
+
+        /// 노래 중: 이동·점프·공격·먹기 등을 하면 데미지 (마우스로 화면 돌리기는 괜찮음)
+        void PunishActions(float dt)
+        {
+            var p = Player;
+            if (p == null || GM.inputBlocked) return;
+            if (Flat(p.transform.position, transform.position) > StoryManager.I.mermaidSongRange) return;
+            var k = Keyboard.current; var m = Mouse.current;
+            if (k == null || m == null) return;
+            bool holdMove = k.wKey.isPressed || k.aKey.isPressed || k.sKey.isPressed || k.dKey.isPressed || k.spaceKey.isPressed || m.leftButton.isPressed;
+            bool tap = k.eKey.wasPressedThisFrame || k.qKey.wasPressedThisFrame || k.gKey.wasPressedThisFrame
+                       || k.digit1Key.wasPressedThisFrame || k.digit2Key.wasPressedThisFrame || k.digit3Key.wasPressedThisFrame
+                       || k.digit4Key.wasPressedThisFrame || k.digit5Key.wasPressedThisFrame;
+            float dmg = 0f;
+            if (holdMove) dmg += p.MaxHp * StoryManager.I.songDamagePerSecPct * dt;
+            if (tap) dmg += p.MaxHp * StoryManager.I.songDamageTapPct;
+            if (dmg > 0f) p.TakeDamage(dmg);
+        }
+
+        public override void OnKilled()
+        {
+            var npc = GetComponent<QuestNPC>(); if (npc != null) npc.enabled = false;
+            StoryManager.I.OnMermaidKilled(transform.position);
+        }
+    }
+}

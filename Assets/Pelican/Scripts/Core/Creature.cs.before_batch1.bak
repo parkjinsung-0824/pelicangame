@@ -1,0 +1,1107 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Pelican
+{
+    /// 살아 있는 생물. 죽으면 같은 오브젝트에 WorldItem(시체)이 붙어서 집고/먹고/연못에 넣을 수 있게 됩니다.
+    public class Creature : MonoBehaviour
+    {
+        public CreatureData data;
+        public float size = 1f;
+        public SizeTier tier;
+
+        [Header("런타임")]
+        public float maxHp;
+        public float hp;
+        public int escapes;
+        public int vomitCount;
+        public bool killedByGun, cooked, dead, gone, grabbed;
+        public float cookTimer;
+        [Tooltip("보스·퀘스트 생물: 멀어져도 사라지지 않음")] public bool persistent;
+        /// 퀘스트 생물 행동 (있으면 기본 AI 대신 실행)
+        [System.NonSerialized] public QuestBrain brain;
+        /// 퀘스트 생물 (도감에 안 들어감)
+        [System.NonSerialized] public bool questNPC;
+
+        /// 퀘스트 행동에서 쓰는 이동 (장애물 돌아가기 포함)
+        public void Walk(Vector3 p, float speed, float dt) { MoveTo(p, speed, dt); }
+        public void FaceTo(Vector3 p, float dt)
+        {
+            Vector3 d = p - transform.position; d.y = 0f;
+            if (d.sqrMagnitude > 0.001f) transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(d), 8f * dt);
+        }
+
+        // 지렁이 미끼에 이끌림
+        Vector3 lurePos;
+        float lureUntil;
+        public void SetLure(Vector3 pos, float duration) { lurePos = pos; lureUntil = Time.time + duration; retarget = 0f; }
+        public bool Lured { get { return Time.time < lureUntil; } }
+
+        public static readonly List<Creature> Alive = new List<Creature>();
+
+        GameBalance B { get { return GameManager.I.balance; } }
+        Spawner S { get { return Spawner.I; } }
+        PelicanStats Player { get { return GameManager.I.player; } }
+
+        Vector3 target;
+        float retarget, biteCd, fleeTimer, grabTimer, grabDamage, stealCheck = 5f;
+        WorldItem carrying, stealTarget;
+        /// 훔친 물건을 들고 있는지 (수달 팔 자세용)
+        public bool Carrying { get { return carrying != null; } }
+        float popupAccum, popupTimer;
+        float escapeTimer, vanishT;
+        bool vanish;
+        Vector3 escapeDir;
+
+        void OnEnable() { if (!dead && !Alive.Contains(this)) Alive.Add(this); }
+        void OnDisable() { Alive.Remove(this); if (nameTag != null) nameTag.gameObject.SetActive(false); }
+        void OnDestroy() { if (nameTag != null) Destroy(nameTag.gameObject); }
+
+        // ---------- 이름표: 가까이 가면 이름과 크기 표시 ----------
+        [Tooltip("펠리컨이 이 거리(m) 안에 오면 이름표가 보임")] public static float nameTagRange = 5f;
+        [Tooltip("물속 생물은 이름표 거리 배율 (물고기는 다가가면 도망가므로 더 멀리서 보임)")] public static float waterTagRangeMult = 2.5f;
+        TextMesh nameTag;
+        static Font tagFont;
+        static Material tagMat;
+
+        void UpdateNameTag()
+        {
+            var pl = Player;
+            // 물속 생물은 깊이와 상관없이 수평 거리로 판단 (펠리컨은 수면에 떠 있으므로)
+            bool underwater = data != null && transform.position.y < Sea.Level;
+            Vector3 dv = pl != null ? pl.transform.position - transform.position : Vector3.zero;
+            if (underwater) dv.y = 0f;
+            bool show = !dead && !gone && !vanish && !questNPC && data != null && pl != null // 퀘스트 NPC 는 이름표 없음 (보스는 화면 위 체력바)
+                && dv.magnitude < nameTagRange * (underwater ? waterTagRangeMult : 1f) * Mathf.Max(1f, pl.size) + 0.5f * data.visualLength * size * VisualScale;
+            if (!show) { if (nameTag != null && nameTag.gameObject.activeSelf) nameTag.gameObject.SetActive(false); return; }
+            if (nameTag == null)
+            {
+                if (tagFont == null) tagFont = UITheme.Font;
+                var go = new GameObject("이름표 " + name);
+                nameTag = go.AddComponent<TextMesh>();
+                nameTag.font = tagFont;
+                nameTag.fontSize = 64;
+                nameTag.characterSize = 0.04f;
+                nameTag.anchor = TextAnchor.LowerCenter;
+                nameTag.alignment = TextAlignment.Center;
+                // 물(반투명, 같은 순서 3000)보다 나중에 그려야 물에 덮이지 않음
+                if (tagMat == null) { tagMat = new Material(tagFont.material); tagMat.renderQueue = 3500; }
+                go.GetComponent<MeshRenderer>().sharedMaterial = tagMat;
+            }
+            if (!nameTag.gameObject.activeSelf) nameTag.gameObject.SetActive(true);
+            nameTag.text = name + "\n크기 ×" + size.ToString("0.00");
+            nameTag.color = tier != SizeTier.Normal ? Names.TierColor(tier) : Color.white;
+            var rs = GetComponentsInChildren<Renderer>();
+            Vector3 top = transform.position + Vector3.up * 0.5f;
+            if (rs.Length > 0) { var b = rs[0].bounds; foreach (var r in rs) b.Encapsulate(r.bounds); top = new Vector3(b.center.x, b.max.y + 0.15f, b.center.z); }
+            if (underwater) top.y = Mathf.Max(top.y, Sea.Level + 0.35f); // 물속 생물은 이름표를 수면 위에 띄움 (물에 가려지지 않게)
+            var t = nameTag.transform;
+            t.position = top;
+            var cam = Camera.main;
+            if (cam != null) t.rotation = Quaternion.LookRotation(t.position - cam.transform.position);
+        }
+
+        public void Init(CreatureData d, float s, SizeTier t)
+        {
+            data = d; size = s; tier = t;
+            maxHp = d.habitat == Habitat.Sky ? B.eagleHp : B.gradeHp[(int)d.grade] * B.sizeClassMult[(int)d.sizeClass] * B.tierHpMult[(int)t];
+            hp = maxHp;
+            transform.localScale = Vector3.one * s * VisualScale;
+            FitColliderToVisual();
+            name = d.displayName + (t != SizeTier.Normal ? " (" + Names.TierNames[(int)t] + ")" : "");
+            if (t != SizeTier.Normal)
+            {
+                var lg = new GameObject("크기 빛 (임시)");
+                lg.transform.SetParent(transform, false);
+                var l = lg.AddComponent<Light>();
+                l.type = LightType.Point;
+                l.color = Names.TierColor(t);
+                l.range = 2.5f * d.visualLength * s * VisualScale + 1f;
+                l.intensity = 3f;
+            }
+        }
+
+        // ---------- 모양대로 콜라이더 / 장애물(돌·나무 등) 통과 금지 ----------
+        /// 박스 콜라이더를 실제 모델 크기에 맞춤 (생물 로컬 기준)
+        void FitColliderToVisual()
+        {
+            var box = GetComponent<BoxCollider>();
+            if (box == null) return;
+            bool any = false; Bounds lb = new Bounds();
+            Matrix4x4 w2l = transform.worldToLocalMatrix;
+            foreach (var mf in GetComponentsInChildren<MeshFilter>())
+            {
+                if (mf.sharedMesh == null || mf.name.StartsWith("Eye")) continue;
+                var mb = mf.sharedMesh.bounds; Matrix4x4 m = w2l * mf.transform.localToWorldMatrix;
+                for (int i = 0; i < 8; i++)
+                {
+                    Vector3 c = mb.center + Vector3.Scale(mb.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                    Vector3 p = m.MultiplyPoint3x4(c);
+                    if (!any) { lb = new Bounds(p, Vector3.zero); any = true; } else lb.Encapsulate(p);
+                }
+            }
+            if (!any) return;
+            box.center = lb.center;
+            box.size = Vector3.Max(lb.size * 0.9f, Vector3.one * 0.02f);
+        }
+
+        bool IsObstacle(Collider c)
+        {
+            if (c == null || c.isTrigger || !c.enabled) return false;
+            if (c is CharacterController || c is TerrainCollider) return false;
+            if (S != null && S.IsIsland(c)) return false;
+            if (c.attachedRigidbody != null && !c.attachedRigidbody.isKinematic) return false; // 굴러다니는 물건
+            if (c.GetComponentInParent<Creature>() != null || c.GetComponentInParent<WorldItem>() != null || c.GetComponentInParent<PelicanStats>() != null) return false;
+            return true;
+        }
+
+        static readonly Collider[] overlapBuf = new Collider[16];
+        /// 돌·나무 같은 장애물 안으로 들어가 있으면 밖으로 밀어냄
+        void PushOutOfObstacles()
+        {
+            var box = GetComponent<BoxCollider>();
+            if (box == null) return;
+            Vector3 c = transform.TransformPoint(box.center);
+            Vector3 half = Vector3.Scale(box.size * 0.5f, transform.lossyScale);
+            int n = Physics.OverlapBoxNonAlloc(c, half, overlapBuf, transform.rotation, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < n; i++)
+            {
+                var o = overlapBuf[i];
+                if (!IsObstacle(o)) continue;
+                Vector3 dir; float dist;
+                if (Physics.ComputePenetration(box, transform.position, transform.rotation, o, o.transform.position, o.transform.rotation, out dir, out dist))
+                {
+                    dir.y = Mathf.Max(0f, dir.y); // 아래로는 안 밀음 (땅속 방지)
+                    transform.position += dir * dist;
+                }
+            }
+        }
+
+        /// 이동량이 장애물에 막히면 벽을 따라 미끄러지게
+        Vector3 BlockMove(Vector3 delta)
+        {
+            float mag = delta.magnitude;
+            if (mag < 1e-5f) return delta;
+            var box = GetComponent<BoxCollider>();
+            if (box == null) return delta;
+            Vector3 c = transform.TransformPoint(box.center);
+            Vector3 sz = Vector3.Scale(box.size, transform.lossyScale);
+            float r = Mathf.Max(0.03f, Mathf.Min(sz.x, sz.y) * 0.45f);
+            RaycastHit h;
+            for (int it = 0; it < 2 && delta.sqrMagnitude > 1e-8f; it++)
+            {
+                if (!Physics.SphereCast(c, r, delta.normalized, out h, delta.magnitude + 0.02f, ~0, QueryTriggerInteraction.Ignore) || !IsObstacle(h.collider)) break;
+                Vector3 nrm = h.normal; nrm.y = 0f;
+                if (nrm.sqrMagnitude < 1e-4f) break;
+                delta = Vector3.ProjectOnPlane(delta, nrm.normalized);
+            }
+            return delta;
+        }
+
+        // ---------- 장애물 돌아가기 (앞에 돌·나무가 있어도 멈추지 않게) ----------
+        Vector3 detourDir; float detourT, detourAge, slowT, lastStep; Vector3 lastSteerPos;
+        static readonly float[] detourAngles = { 40f, 75f, 110f, 145f, 180f };
+
+        /// 그 방향으로 dist 만큼 가면 장애물에 막히는지
+        bool Blocked(Vector3 dir, float dist)
+        {
+            var box = GetComponent<BoxCollider>();
+            if (box == null) return false;
+            Vector3 c = transform.TransformPoint(box.center);
+            Vector3 sz = Vector3.Scale(box.size, transform.lossyScale);
+            float r = Mathf.Max(0.03f, Mathf.Min(sz.x, sz.y) * 0.45f);
+            RaycastHit h;
+            return Physics.SphereCast(c, r, dir, out h, dist, ~0, QueryTriggerInteraction.Ignore) && IsObstacle(h.collider);
+        }
+        float ProbeDist { get { float fo = FootOffset; return 0.5f + halfLen; } }
+
+        /// 막혔을 때 옆으로 돌아갈 방향 고르기 (좌우 번갈아 점점 크게 꺾어서 뚫린 쪽)
+        void PickDetour(Vector3 fwd)
+        {
+            fwd.y = 0f; fwd = fwd.sqrMagnitude < 1e-6f ? transform.forward : fwd.normalized;
+            float side = Random.value < 0.5f ? 1f : -1f;
+            foreach (float a in detourAngles)
+                for (int k = 0; k < 2; k++)
+                {
+                    float s = k == 0 ? side : -side;
+                    Vector3 dd = Quaternion.Euler(0f, a * s, 0f) * fwd;
+                    if (!Blocked(dd, ProbeDist)) { detourDir = dd; detourT = Random.Range(0.7f, 1.2f); detourAge = 0f; return; }
+                }
+            detourDir = -fwd; detourT = 0.8f; detourAge = 0f;
+        }
+
+        /// 목표 쪽으로 이동하되, 막히면 옆으로 돌아감. 반환값 = 바라볼 방향
+        Vector3 SteerMove(Vector3 want, float speed, float dt, Vector3 face)
+        {
+            Vector3 flat = new Vector3(want.x, 0f, want.z);
+            float step = flat.magnitude;
+            Vector3 fwd = step > 1e-5f ? flat / step : transform.forward;
+            // 지난 프레임에 실제로 얼마나 갔는지 (장애물에 밀려 제자리면 진행이 거의 0)
+            Vector3 moved = transform.position - lastSteerPos; moved.y = 0f;
+            bool slow = lastStep > 1e-4f && moved.magnitude < 0.3f * lastStep && moved.magnitude < 1f;
+            slowT = slow ? slowT + dt : 0f;
+            lastSteerPos = transform.position; lastStep = Mathf.Max(step, detourT > 0f ? speed * dt * 0.8f : 0f);
+            if (slowT > 0.25f) { slowT = 0f; PickDetour(detourT > 0f ? -detourDir : fwd); }
+            if (detourT > 0f)
+            {
+                detourT -= dt; detourAge += dt;
+                if (detourAge > 0.3f && step > 1e-5f && !Blocked(fwd, ProbeDist)) detourT = 0f; // 원래 길이 뚫리면 복귀
+                else
+                {
+                    Vector3 dm = detourDir * Mathf.Max(step, speed * dt * 0.8f);
+                    dm.y = want.y;
+                    Vector3 g = BlockMove(dm);
+                    transform.position += g;
+                    if (new Vector2(g.x, g.z).magnitude < 0.3f * new Vector2(dm.x, dm.z).magnitude) PickDetour(fwd);
+                    return detourDir;
+                }
+            }
+            Vector3 got = BlockMove(want);
+            transform.position += got;
+            if (step > 1e-5f)
+            {
+                if (new Vector2(got.x, got.z).magnitude < 0.35f * step) { PickDetour(fwd); return detourDir; }
+            }
+            return face;
+        }
+
+        // ---------- 가치 ----------
+        public float ValueMult
+        {
+            get
+            {
+                return Mathf.Max(B.retryPenaltyFloor, 1f - B.retryPenalty * escapes)
+                    * (killedByGun ? 1f - B.gunPenalty : 1f)
+                    * (cooked ? 1f + B.cookBonus : 1f)
+                    * Mathf.Pow(1f - B.vomitPenalty, vomitCount);
+            }
+        }
+        float BaseFactor { get { return B.sizeClassMult[(int)data.sizeClass] * B.tierPriceMult[(int)tier]; } }
+        /// 0 이상이면 팔 때 이 값 그대로
+        [System.NonSerialized] public int priceOverride = -1;
+        public int Price
+        {
+            get
+            {
+                if (priceOverride >= 0) return priceOverride; // 퀘스트 생물 고정 값 (인어)
+                float basePrice = data.habitat == Habitat.Sky
+                    ? B.gradePrice[(int)Grade.Epic] * B.ShopMultiplier(GameManager.I.islandLevel)
+                    : B.gradePrice[(int)data.grade] * B.sizeClassMult[(int)data.sizeClass] * size; // 크기에 비례 (1배 7000 → 2배 14000)
+                return Mathf.RoundToInt(basePrice * ValueMult);
+            }
+        }
+        public float HungerValue { get { return B.gradeHunger[(int)data.grade] * BaseFactor * ValueMult; } }
+
+        // ---------- 잡기 ----------
+        public void OnGrabbed(Transform holder)
+        {
+            if (carrying != null)
+            {
+                if (InWater(transform.position)) Destroy(carrying.gameObject); // 물에서는 잠수해서 못 찾음
+                else carrying.Drop(Vector3.up * 2f);
+                carrying = null;
+            }
+            grabbed = true; grabTimer = 0f; grabDamage = 0f; hopping = false; flopHop = false; // 팔딱 뛰던 중에 물리면 놓였을 때 예전 자리로 이어서 날아가는 것(순간이동) 방지
+            transform.SetParent(holder, true);
+            // 부리에 가로로 딱 물림 (몸 가운데가 부리 끝)
+            transform.localPosition = Vector3.zero;
+            transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
+            // 보간을 끄지 않으면 물리 보간이 위치를 덮어써서 부리에서 밀려 보임
+            var rbg = GetComponent<Rigidbody>();
+            if (rbg != null) { rbg.isKinematic = true; rbg.interpolation = RigidbodyInterpolation.None; }
+        }
+
+        // 데미지 숫자 (0.25초마다 모아서 표시)
+        void FlushPopup()
+        {
+            if (popupAccum < 0.5f) return;
+            var r = GetComponentInChildren<Renderer>();
+            Vector3 pos = r != null ? new Vector3(r.bounds.center.x, r.bounds.max.y + 0.2f, r.bounds.center.z) : transform.position + Vector3.up * 0.5f;
+            DamagePopup.Spawn(pos, popupAccum);
+            popupAccum = 0f;
+            popupTimer = 0.25f;
+        }
+
+        // 물려 있는 동안 매 프레임 부리 끝에 고정
+        void LateUpdate()
+        {
+            popupTimer -= Time.deltaTime;
+            UpdateNameTag();
+            if (popupTimer <= 0f && popupAccum >= 1f) FlushPopup();
+            if (grabbed && !dead && transform.parent != null)
+            {
+                transform.localPosition = Vector3.zero;
+                transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
+            }
+        }
+
+        public void Release(bool countEscape)
+        {
+            grabbed = false;
+            transform.SetParent(null, true);
+            flopHop = false; flopRest = Mathf.Max(flopRest, 0.15f); // 놓인 그 자리에서 새로 파닥 시작
+            var rbr = GetComponent<Rigidbody>();
+            if (rbr != null) rbr.interpolation = RigidbodyInterpolation.None; // 스크립트로 움직이는 몸이라 보간을 켜면 물리 위치로 되돌려져 덜덜 떨리거나 튐
+            transform.rotation = Quaternion.Euler(0, transform.eulerAngles.y, 0);
+            fleeTimer = 3f;
+            if (!countEscape) return;
+            escapes++;
+            StartEscape();
+            // 여러 번 놓쳐도 다시 잡을 수 있음 (도주 시간이 끝나면 그때 놓침)
+            GameManager.I.Toast(data.displayName + "이(가) 도망간다! 놓치기 전에 다시 잡으세요");
+        }
+
+        public void Damage(float amount, bool byGun, bool showPopup = true)
+        {
+            if (dead) return;
+            if (showPopup) popupAccum += amount;
+            if (brain != null && !brain.AllowDeath && hp - amount <= 1f) { hp = 1f; FlushPopup(); brain.OnFaint(); return; } // 죽지 않고 기절
+            hp -= amount;
+            grabDamage += amount;
+            if (hp <= 0f) { FlushPopup(); killedByGun |= byGun; MakeCorpse(true); return; }
+            if (brain != null) brain.OnDamaged(amount);
+            if (data.habitat == Habitat.Sky && grabbed && grabDamage >= B.eagleFleeDamage) { Release(false); fleeTimer = 6f; }
+        }
+
+        public void MakeCorpse(bool register) { MakeCorpse(register, false); }
+
+        /// keepPose = 지금 자세 그대로 시체로 (뒤집거나 눕히지 않음)
+        public void MakeCorpse(bool register, bool keepPose)
+        {
+            if (dead) return;
+            dead = true;
+            Alive.Remove(this);
+            if (carrying != null) { carrying.Drop(Vector3.up); carrying = null; }
+            var col = GetComponent<BoxCollider>();
+            if (col != null) col.isTrigger = false;
+            var rb = GetComponent<Rigidbody>();
+            var w = gameObject.AddComponent<WorldItem>();
+            w.kind = ItemKind.Corpse;
+            w.creature = this;
+            if (grabbed && transform.parent != null) w.Attach(transform.parent);
+            else
+            {
+                rb.isKinematic = false;
+                rb.interpolation = RigidbodyInterpolation.Interpolate; // 시체는 물리로 움직이니 보간 켬
+                rb.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
+                // 키가 큰(서 있는) 생물은 옆으로 쓰러지고, 나머지는 배를 뒤집음
+                float fo = FootOffset;
+                bool tall = fo + bodyTop > 2.2f * halfLen;
+                if (!keepPose) transform.rotation = Quaternion.Euler(0, transform.eulerAngles.y, tall ? 90f : 180f);
+            }
+            if (register && !questNPC) GameManager.I.RegisterCatch(this);
+            if (brain != null) brain.OnKilled();
+        }
+
+        /// 기절한 퀘스트 생물(왕자)을 들고 다닐 수 있는 물건으로 (먹을 수는 없음)
+        public WorldItem MakeCarryable(ItemKind kind)
+        {
+            if (dead) return GetComponent<WorldItem>();
+            dead = true;
+            Alive.Remove(this);
+            var col = GetComponent<BoxCollider>();
+            if (col != null) col.isTrigger = false;
+            var rb = GetComponent<Rigidbody>();
+            var w = gameObject.AddComponent<WorldItem>();
+            w.kind = kind;
+            w.creature = this;
+            if (grabbed && transform.parent != null) w.Attach(transform.parent);
+            else
+            {
+                rb.isKinematic = false;
+                rb.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
+                transform.rotation = Quaternion.Euler(0, transform.eulerAngles.y, 90f);
+            }
+            return w;
+        }
+
+        // ---------- AI ----------
+        void Update()
+        {
+            if (dead || data == null) return;
+            float dt = Time.deltaTime;
+            if (grabbed)
+            {
+                if (data.habitat != Habitat.Sky)
+                {
+                    grabTimer += dt;
+                    if (grabTimer >= B.holdTime) Release(true);
+                    else if (grabTimer > B.struggleGrace && Random.value < StruggleRate * dt)
+                    {
+                        GameManager.I.Toast(data.displayName + "이(가) 몸부림쳐서 빠져나갔다!");
+                        Release(true);
+                    }
+                }
+                return;
+            }
+            biteCd -= dt; fleeTimer -= dt;
+            if (brain != null)
+            {
+                brain.Tick(dt);
+                if (!dead && data.habitat != Habitat.Sky) { if (!Flopping && !brainOwnsHeight) KeepAboveGround(dt); PushOutOfObstacles(); } // 파닥이는 중엔 파닥 코드가 높이를 맞춤
+                return;
+            }
+            if (vanish) { Vanish(dt); return; }
+            if (gone) { Leave(dt); if (data.habitat != Habitat.Sky) { if (UpdateSwim()) KeepSwimming(dt); else KeepAboveGround(dt); } return; }
+            // 물 생물이 땅 위에 있으면 바로 물로 순간이동하지 않고 그 자리에서 파닥파닥 (다시 잡을 수 있음)
+            if (flopHop || StrandedOnLand()) { FlopAI(dt); Vector3 afterFlop = transform.position; PushOutOfObstacles(); ClampFlopPush(afterFlop, dt); return; }
+            switch (data.habitat)
+            {
+                case Habitat.Land: LandAI(dt); break;
+                case Habitat.Sky: SkyAI(dt); break;
+                default: WaterAI(dt); break;
+            }
+            if (data.habitat != Habitat.Sky) { if (UpdateSwim()) KeepSwimming(dt); else KeepAboveGround(dt); PushOutOfObstacles(); }
+        }
+
+        // ---------- 땅 위에서 파닥파닥 (물 생물) ----------
+        bool flopHop;
+        float flopT, flopDur, flopRest, flopHeight, flopRoll = 90f, flopYaw;
+        float flopRollFrom, flopRollTo, flopYawFrom, flopYawTo, flopPitchKick;
+        Vector3 flopFrom, flopTo;
+        float lastFlopTime = -10f;
+        /// 팔딱이는 세기 (1 = 일반 생선, 클수록 쉬지 않고 더 세게·자주 뜀)
+        [System.NonSerialized] public float flopVigor = 1f;
+        /// 땅 위에서 파닥거리는 중 (CreatureRig 가 꼬리를 세게 흔듦)
+        public bool Flopping { get { return !dead && Time.time - lastFlopTime < 0.3f; } }
+
+        /// 물에서만 사는 생물이 땅(섬) 위에 올라와 있는지
+        bool StrandedOnLand()
+        {
+            if (data.habitat != Habitat.Water || data.isThief || data.amphibious) return false;
+            // 몸 한가운데 아래가 땅일 때만 (고래처럼 큰 애는 몸 끝만 섬에 걸쳐도 땅으로 치면 물 위에서 파닥이며 붕 뜸)
+            return S != null && S.GroundY(transform.position) > Sea.Level - 0.2f;
+        }
+
+        /// 파닥이다 장애물에 밀려날 때 한 번에 휙 날아가지 않게 (밀려나는 양만 제한)
+        void ClampFlopPush(Vector3 before, float dt)
+        {
+            Vector3 d = transform.position - before;
+            float max = 3f * Mathf.Max(dt, 0.01f) + 0.01f; // 장애물에 밀리는 건 천천히만
+            if (d.magnitude > max) transform.position = before + d.normalized * max;
+        }
+
+        /// 그 자리에 바위·나무 같은 장애물이 있는지 (거기로 뛰면 밀려나면서 순간이동처럼 보임)
+        bool FlopSpotBlocked(Vector3 pos)
+        {
+            var box = GetComponent<BoxCollider>();
+            Vector3 half = box != null ? Vector3.Scale(box.size * 0.5f, transform.lossyScale) : Vector3.one * 0.2f;
+            float r = Mathf.Max(half.x, Mathf.Max(half.y, half.z));
+            int n = Physics.OverlapSphereNonAlloc(pos, r, overlapBuf, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < n; i++) if (IsObstacle(overlapBuf[i])) return true;
+            return false;
+        }
+
+        Vector3 flopAway; bool flopUseAway, flopSeaOk;
+        /// true 면 퀘스트 두뇌가 높이를 직접 맞춤 (물속 헤엄·공중 점프) → 지면 따라가기 안 함
+        [System.NonSerialized] public bool brainOwnsHeight;
+        /// 땅에서 생선처럼 파닥이며 to 쪽으로 (물속으로 들어가도 됨)
+        public void FlopToward(float dt, Vector3 to)
+        {
+            flopUseAway = true; flopSeaOk = true; flopAway = transform.position * 2f - to;
+            FlopAI(dt);
+            flopUseAway = false; flopSeaOk = false;
+        }
+        /// 뛰던 팔딱을 끊음 (다음에 그 자리에서 새로 시작)
+        public void StopFlop() { flopHop = false; }
+        /// 퀘스트 생물(인어)이 땅에서 생선처럼 파닥이며 도망: 바다 쪽 대신 from 반대쪽으로, 물(섬 밖)로는 안 뜀. hop=false 면 누운 채로 꼬리만 떪
+        public void FlopFlee(float dt, Vector3 from, bool hop)
+        {
+            flopUseAway = true; flopAway = from;
+            if (!hop && !flopHop) flopRest = Mathf.Max(flopRest, 0.3f);
+            FlopAI(dt);
+            flopUseAway = false;
+        }
+
+        /// 모델 위치를 바꾼 뒤 몸 크기(바닥까지 거리 등)를 다시 계산
+        public void RefitBody() { footOffset = -1f; FitColliderToVisual(); }
+
+        /// 진짜 생선처럼: 옆으로 누워 있다가 높이·방향·뒤집힘이 매번 다르게 팔딱 뜀. 대체로 바다 쪽으로 감
+        void FlopAI(float dt)
+        {
+            Swimming = false;
+            if (Time.time - lastFlopTime > 0.5f) { flopYaw = transform.eulerAngles.y; flopRest = Random.Range(0.1f, 0.3f); flopRoll = Random.value < 0.5f ? 90f : -90f; } // 막 땅에 올라옴: 지금 방향 그대로 눕기 시작
+            lastFlopTime = Time.time;
+            float fo = FootOffset; // halfWid 계산 보장
+            // 물고기·장어·고래는 옆으로 눕고, 가오리·문어 같은 납작한 애들은 배를 깔고 엎드린 채 들썩임
+            bool onSide = data.rig == RigGroup.StandardFish || data.rig == RigGroup.Eel || data.rig == RigGroup.Whale;
+            float side = onSide ? Mathf.Max(0.03f, halfWid * 0.45f) : Mathf.Max(0.02f, fo); // 옆으로 누웠을 때 몸 두께 절반 (halfWid는 지느러미 포함이라 넉넉함)
+            if (!onSide) flopRoll = 0f;
+            float L = Mathf.Max(0.1f, data.visualLength * size * VisualScale);
+            if (flopHop)
+            {
+                flopT += dt / flopDur;
+                float s = Mathf.Clamp01(flopT);
+                Vector3 pos = Vector3.Lerp(flopFrom, flopTo, s);
+                pos.y += 4f * flopHeight * s * (1f - s);
+                transform.position = pos;
+                float arc = Mathf.Sin(s * Mathf.PI);
+                float e = s * s * (3f - 2f * s); // 부드럽게
+                float roll = onSide ? Mathf.Lerp(flopRollFrom, flopRollTo, e) : 0f; // 각도 그대로 보간 (한 바퀴 돌기도 되게)
+                if (onSide && Mathf.Abs(flopRollFrom - flopRollTo) < 1f) roll += arc * (flopRoll > 0f ? -35f : 35f); // 안 뒤집을 땐 공중에서 몸만 비틂
+                float pitch = (onSide ? Mathf.Sin(s * Mathf.PI * 2f) : -arc) * flopPitchKick; // 머리·꼬리를 번갈아 튕김
+                float yaw = Mathf.LerpAngle(flopYawFrom, flopYawTo, e) + Mathf.Sin(s * Mathf.PI * 3f) * 18f;
+                transform.rotation = Quaternion.Euler(pitch, yaw, roll);
+                if (flopT >= 1f)
+                {
+                    flopHop = false;
+                    flopRoll = Mathf.DeltaAngle(0f, flopRollTo); flopYaw = flopYawTo;
+                    // 쉬는 시간도 제각각 (가끔 지쳐서 잠깐 멈춤)
+                    flopRest = Random.value < 0.15f / flopVigor ? Random.Range(0.8f, 1.6f) / flopVigor : Random.Range(0.08f, 0.5f) / (flopVigor * flopVigor);
+                }
+                return;
+            }
+            Vector3 n;
+            Vector3 p = transform.position;
+            float g = GroundUnder(p, out n);
+            if (g < -50f) g = p.y - side;
+            p.y = Mathf.MoveTowards(p.y, g + side, 6f * dt);
+            transform.position = p;
+            // 바닥에서도 꼬리를 떪 (쉴 때 약하게, 뛰기 직전 세게)
+            float strong = flopRest < 0.15f ? 1.6f : 1f;
+            float wob = Mathf.Sin(Time.time * 26f * Mathf.Sqrt(flopVigor) + GetInstanceID()) * 15f * strong * flopVigor;
+            transform.rotation = Quaternion.Slerp(transform.rotation, onSide ? Quaternion.Euler(0f, flopYaw + wob, flopRoll) : Quaternion.Euler(wob * 0.6f, flopYaw, 0f), 12f * dt);
+            flopRest -= dt;
+            if (flopRest > 0f) return;
+
+            // 다음 팔딱: 종류를 섞음 (작은 뜀 / 보통 / 크게 튀어오름)
+            float kind = Random.value;
+            float hMul, lenMul;
+            if (kind < 0.3f) { hMul = Random.Range(0.2f, 0.45f); lenMul = Random.Range(0.2f, 0.5f); flopDur = Random.Range(0.28f, 0.38f); }
+            else if (kind < 0.8f) { hMul = Random.Range(0.55f, 1.0f); lenMul = Random.Range(0.5f, 1.0f); flopDur = Random.Range(0.42f, 0.55f); }
+            else { hMul = Random.Range(1.1f, 1.6f); lenMul = Random.Range(0.8f, 1.4f); flopDur = Random.Range(0.6f, 0.75f); }
+            // 큰 생물(고래·상어 등)은 몸길이가 수 m라 몸길이에 비례해 뛰면 한 번에 10m 넘게 날아가 순간이동처럼 보임 → 거리·높이는 상한, 무거울수록 느리게
+            float Lc = Mathf.Clamp(L, 0.3f, 1.4f);
+            flopHeight = hMul * Mathf.Clamp(L, 0.4f, 1.6f) + 0.15f;
+            float len = lenMul * Lc + 0.15f;
+            flopDur *= 1f + 0.15f * Mathf.Clamp(L - 1f, 0f, 6f);
+            if (flopVigor > 1f) { flopHeight *= Mathf.Sqrt(flopVigor); flopDur /= Mathf.Sqrt(flopVigor); }
+
+            // 방향: 대체로 바다 쪽, 가끔 엉뚱한 쪽. 바위·나무가 있는 곳으로는 안 뜀
+            Vector3 here = transform.position;
+            Vector3 toSea = flopUseAway ? here - flopAway : (S != null ? S.ClampToWater(here) - here : Vector3.zero); toSea.y = 0f;
+            if (toSea.sqrMagnitude < 0.04f) toSea = new Vector3(here.x, 0f, here.z); // 모르면 섬 바깥쪽
+            if (toSea.sqrMagnitude < 0.0001f) toSea = transform.forward;
+            float spread = Random.value < 0.2f ? 120f : 45f;
+            Vector3 dir = Vector3.zero;
+            for (int tries = 0; tries < 6; tries++)
+            {
+                Vector3 d = Quaternion.Euler(0f, Random.Range(-spread, spread) * (1f + tries * 0.4f), 0f) * toSea.normalized;
+                Vector3 cand = here + d * len;
+                float gc = GroundUnder(cand, out n);
+                cand.y = (gc > -50f ? Mathf.Max(gc, Sea.Level - 0.3f) : here.y - side) + side;
+                if (flopUseAway && !flopSeaOk && gc < Sea.Level + 0.3f) continue; // 도망치는 퀘스트 생물은 섬 안에서만
+                if (!FlopSpotBlocked(cand)) { dir = d; break; }
+            }
+            if (dir == Vector3.zero) len = 0f; // 사방이 막힘: 제자리에서 튀기만
+
+            flopFrom = here;
+            flopTo = here + dir * len;
+            float g2 = GroundUnder(flopTo, out n);
+            flopTo.y = (g2 > -50f ? Mathf.Max(g2, Sea.Level - 0.3f) : flopFrom.y - side) + side;
+
+            // 몸 뒤집기: 그대로 / 반대쪽으로 뒤집힘(배·등 쪽으로 넘어감) / 공중에서 한 바퀴
+            flopRollFrom = flopRoll;
+            flopRollTo = flopRoll;
+            if (onSide)
+            {
+                float f = Random.value;
+                if (f < 0.4f) flopRollTo = -flopRoll;                              // 반대쪽으로 뒤집힘
+                else if (f < 0.55f && hMul > 0.9f) flopRollTo = flopRoll + (Random.value < 0.5f ? 360f : -360f); // 크게 뛸 때 가끔 한 바퀴
+            }
+            flopYawFrom = flopYaw;
+            flopYawTo = flopYaw + Random.Range(-1f, 1f) * (kind < 0.3f ? 40f : 110f);
+            flopPitchKick = Random.Range(15f, 40f) * flopVigor;
+            flopT = 0f; flopHop = true;
+        }
+
+        // ---------- 수달 수영 ----------
+        /// 수달이 깊은 바다에 있으면 수면에 엎드려 헤엄침 (CreatureRig 가 몸을 눕힘)
+        public bool Swimming { get; private set; }
+        float swimAway;
+        bool UpdateSwim()
+        {
+            Swimming = data.isThief && !grabbed && !dead && S.GroundY(transform.position) < Sea.Level - FootOffset * 0.8f;
+            return Swimming;
+        }
+        void KeepSwimming(float dt)
+        {
+            Vector3 p = transform.position;
+            float L = data.visualLength * size * VisualScale;
+            p.y = Mathf.MoveTowards(p.y, Sea.Level - 0.03f - 0.04f * L, 3f * dt); // 머리·등이 물 위로 보이게 수면에 뜸
+            transform.position = p;
+            float yaw = transform.eulerAngles.y;
+            transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.Euler(0f, yaw, 0f), 8f * dt);
+        }
+
+        public static bool InWater(Vector3 p)
+        {
+            var s = Spawner.I;
+            if (s != null) return s.GroundY(p) < Sea.Level - 0.2f; // 발밑 지형이 해수면보다 낮으면 물
+            return new Vector2(p.x, p.z).magnitude > 12f;
+        }
+
+        // ---------- 지형 따라가기 (울퉁불퉁한 땅 속으로 파고들지 않게) ----------
+        float footOffset = -1f, halfLen = 0.3f, halfWid = 0.2f, bodyTop = 0.2f;
+        /// 몸 중심(피벗)에서 몸 맨 아래까지 거리
+        float FootOffset
+        {
+            get
+            {
+                if (footOffset < 0f)
+                {
+                    var rs = GetComponentsInChildren<Renderer>();
+                    if (rs.Length > 0)
+                    {
+                        Quaternion keep = transform.rotation;
+                        transform.rotation = Quaternion.Euler(0f, keep.eulerAngles.y, 0f);
+                        var b = rs[0].bounds;
+                        foreach (var r in rs) b.Encapsulate(r.bounds);
+                        footOffset = Mathf.Max(0.02f, transform.position.y - b.min.y);
+                        bodyTop = Mathf.Max(0.02f, b.max.y - transform.position.y);
+                        // 몸 길이·폭 (월드 기준 → 정면 방향 기준으로 변환)
+                        Vector3 f0 = transform.forward; f0.y = 0f; f0.Normalize();
+                        Vector3 ex = b.extents;
+                        halfLen = Mathf.Abs(f0.x) * ex.x + Mathf.Abs(f0.z) * ex.z;
+                        halfWid = Mathf.Abs(f0.z) * ex.x + Mathf.Abs(f0.x) * ex.z;
+                        transform.rotation = keep;
+                    }
+                    else footOffset = 0.1f;
+                }
+                return footOffset;
+            }
+        }
+
+        /// 몸이 덮는 바닥(3x3 격자)을 보고, 몸을 지면 기울기에 맞췄을 때 어느 점도 땅에 묻히지 않는 높이
+        float GroundUnder(Vector3 p, out Vector3 normal)
+        {
+            float g = S.GroundY(p, out normal);
+            if (data.habitat != Habitat.Land || Vector3.Angle(normal, Vector3.up) > 40f) normal = Vector3.up; // 절벽·물 생물은 안 기울임
+            float fo = FootOffset; // halfLen/halfWid 계산 보장
+            Vector3 f = transform.forward; f.y = 0f;
+            f = f.sqrMagnitude < 0.0001f ? Vector3.forward : f.normalized;
+            Vector3 r = new Vector3(f.z, 0f, -f.x);
+            for (int i = -1; i <= 1; i++)
+                for (int k = -1; k <= 1; k++)
+                {
+                    if (i == 0 && k == 0) continue;
+                    Vector3 d = f * (halfLen * i) + r * (halfWid * k);
+                    float gi = S.GroundY(p + d);
+                    if (gi < -50f) continue;
+                    float rise = -(normal.x * d.x + normal.z * d.z) / Mathf.Max(0.5f, normal.y); // 기울인 몸에서 그 점이 올라가는 높이
+                    g = Mathf.Max(g, gi - rise);
+                }
+            return g;
+        }
+
+        /// 땅 위에서는 지면에 딱 붙어 걷고(경사에 맞게 기울임), 물속에서는 바닥 아래로 못 들어감
+        void KeepAboveGround(float dt)
+        {
+            Vector3 p = transform.position;
+            Vector3 n;
+            float ground = GroundUnder(p, out n);
+            if (ground < -50f) return; // 섬 밖 (먼 바다)
+            float minY = ground + FootOffset;
+            bool onLand = ground > Sea.Level - 0.2f;
+            // 수달은 물건을 훔치러 땅에 올라옴
+            bool walker = data.habitat == Habitat.Land || data.amphibious || (data.isThief && (stealTarget != null || carrying != null));
+            if (onLand && walker)
+            {
+                // 땅 위: 지면 높이를 부드럽게 따라감 (내려갈 땐 조금 천천히)
+                p.y = p.y < minY ? minY : (hopping ? p.y : Mathf.MoveTowards(p.y, minY, 6f * dt)); // 점프 중엔 끌어내리지 않음
+                transform.position = p;
+                float yaw = transform.eulerAngles.y;
+                if (Vector3.Angle(n, Vector3.up) > 40f) n = Vector3.up; // 절벽에선 기울이지 않음
+                Quaternion want = Quaternion.FromToRotation(Vector3.up, n) * Quaternion.Euler(0f, yaw, 0f);
+                transform.rotation = Quaternion.Slerp(transform.rotation, want, 8f * dt);
+            }
+            else if (!onLand || !walker)
+            {
+                KeepInWater(p, ground, dt);
+            }
+        }
+
+        /// 물속: 몸 전체가 수면 아래(파도 포함)에 있고, 바닥 위에 있게. 너무 얕으면 위로 뜨지 않고 먼 바다 쪽으로 빠져나감
+        void KeepInWater(Vector3 p, float ground, float dt)
+        {
+            float fo = FootOffset;
+            // 물 생물 몸 한가운데가 섬 위에 있으면 (퀘스트 고래 등 AI가 따로 있는 애들) 가까운 물 쪽으로 천천히 밀어냄.
+            // 예전엔 여기서 바로 물속 아무 곳(멀리)으로 옮겨서, 고래를 섬 근처에서 놓치면 바깥으로 순간이동했음
+            if (data.habitat == Habitat.Water && !data.isThief && S.GroundY(p) > Sea.Level - 0.2f)
+            {
+                Vector3 w = S.ClampToWater(p);
+                Vector3 d = w - p; d.y = 0f;
+                p += Vector3.ClampMagnitude(d, Mathf.Max(Speed * 2f, 4f) * dt);
+                p.y = Mathf.MoveTowards(p.y, Mathf.Min(DepthY, Sea.Level - 0.18f - bodyTop), 4f * dt);
+                transform.position = p;
+                retarget = 0f;
+                return;
+            }
+            float maxY = Sea.Level - 0.18f - bodyTop;      // 몸 꼭대기가 수면(파도 0.12m) 아래
+            float minY = ground > -50f ? ground + fo + 0.05f : -1000f; // 몸 바닥이 땅 위
+            if (minY > maxY && (data.amphibious || data.isThief))
+            {
+                // 수륙양용: 얕은 곳에서는 바닥을 딛고 걸어 올라감
+                p.y = minY;
+                transform.position = p;
+                return;
+            }
+            if (minY > maxY)
+            {
+                // 너무 얕음 → 섬 반대쪽(바깥)으로 밀어냄. 높이는 물속 유지
+                Vector3 outDir = new Vector3(p.x, 0f, p.z);
+                outDir = outDir.sqrMagnitude < 0.01f ? transform.forward : outDir.normalized;
+                p += outDir * Mathf.Max(Speed * 1.5f, 3f) * dt;
+                p.y = maxY;
+                retarget = 0f; // 다음 프레임에 새 목적지
+                if (outDir.sqrMagnitude > 0.01f) transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(outDir), 6f * dt);
+            }
+            else if (p.y > maxY + 0.5f) p.y = Mathf.Max(Mathf.MoveTowards(p.y, maxY, 8f * dt), minY); // 물 위로 들렸다 놓이면 툭 떨어지지 않고 가라앉음
+            else p.y = Mathf.Clamp(p.y, minY, maxY);
+            transform.position = p;
+        }
+
+        /// 두 지점 사이를 물속으로만(섬을 가로지르지 않고) 갈 수 있는지
+        bool WaterPathClear(Vector3 a, Vector3 b)
+        {
+            float limit = S.WaterY - 0.3f;
+            Vector3 d = b - a; d.y = 0f;
+            int steps = Mathf.Max(2, Mathf.CeilToInt(d.magnitude / 2f));
+            for (int i = 1; i <= steps; i++)
+                if (S.GroundY(a + d * (i / (float)steps)) > limit) return false;
+            return true;
+        }
+
+        /// 지금 위치에서 물길로 갈 수 있는 목적지 (못 찾으면 바깥쪽으로)
+        Vector3 PickWaterTarget()
+        {
+            Vector3 here = transform.position;
+            for (int i = 0; i < 12; i++)
+            {
+                Vector3 c = S.RandomWaterPos();
+                if (WaterPathClear(here, c)) return c;
+            }
+            Vector3 outDir = new Vector3(here.x, 0f, here.z);
+            outDir = outDir.sqrMagnitude < 0.01f ? Vector3.forward : outDir.normalized;
+            return S.ClampToWater(here + outDir * 10f);
+        }
+
+        /// 초당 입에서 빠져나갈 확률 (몸이 클수록 높음)
+        float StruggleRate
+        {
+            get
+            {
+                // 내 공격력(흔들기 초당 데미지, 몸이 클수록 셈)으로 이 생물을 잡는 데 걸리는 시간 → 오래 걸리는 센 생물일수록 자주 빠져나감
+                var pl = Player;
+                float dps = pl != null ? Mathf.Max(0.1f, pl.ShakeDps) : 10f;
+                float toughness = Mathf.Clamp((hp / dps) / Mathf.Max(0.1f, B.struggleRefKillTime), B.struggleToughnessClamp.x, B.struggleToughnessClamp.y);
+                return B.struggleBaseRate * toughness + B.struggleRatePerMeter * data.visualLength * size;
+            }
+        }
+
+        static float Flat(Vector3 v) { v.y = 0; return v.magnitude; }
+        float Speed { get { return (1.5f + (int)data.grade * 0.35f) * Mathf.Max(0.01f, data.speedMult); } }
+        /// 보이는 크기 배율 (Spawner.creatureScale)
+        public static float VisualScale { get { return Spawner.I != null ? Spawner.I.creatureScale : 1f; } }
+        float DepthY { get { return S.WaterY - 0.25f * data.visualLength * size * VisualScale; } }
+
+        // ---------- 개구리: 미끄러지지 않고 점프로만 이동 ----------
+        bool hopping;
+        float hopT, hopDur = 0.5f, hopRest, hopHeight;
+        Vector3 hopFrom, hopTo;
+        /// 점프 중이면 0~1 (공중 진행도), 아니면 -1
+        public float HopPhase { get { return hopping ? hopT : -1f; } }
+
+        void HopTo(Vector3 p, float speed, float dt)
+        {
+            float L = Mathf.Max(0.1f, data.visualLength * size * VisualScale);
+            if (hopping)
+            {
+                hopT += dt / hopDur;
+                float s = Mathf.Clamp01(hopT);
+                Vector3 pos = Vector3.Lerp(hopFrom, hopTo, s);
+                pos.y += 4f * hopHeight * s * (1f - s);
+                transform.position = pos;
+                if (hopT >= 1f)
+                {
+                    hopping = false;
+                    hopRest = Random.Range(0.35f, 0.9f) * Mathf.Clamp(3f / Mathf.Max(0.5f, speed), 0.35f, 1.5f);
+                }
+                return;
+            }
+            Vector3 d = p - transform.position; d.y = 0f;
+            if (d.sqrMagnitude > 0.0001f) transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(d), 10f * dt);
+            hopRest -= dt;
+            if (hopRest > 0f || d.magnitude < 0.05f) return;
+            float hopLen = Mathf.Min(d.magnitude, Mathf.Max(L * 1.5f, speed * 0.9f));
+            hopFrom = transform.position;
+            hopTo = hopFrom + d.normalized * hopLen;
+            float g = S.GroundY(hopTo);
+            hopTo.y = g > -50f ? g + FootOffset : hopFrom.y;
+            hopDur = 0.45f + 0.1f * L;
+            hopHeight = Mathf.Max(0.5f, 1.2f * L);
+            hopT = 0f; hopping = true;
+        }
+
+        void MoveTo(Vector3 p, float speed, float dt)
+        {
+            if (data.rig == RigGroup.Frog && data.habitat == Habitat.Land && !InWater(transform.position)) { HopTo(p, speed, dt); return; }
+            if (Swimming) p.y = transform.position.y; // 헤엄칠 땐 수면 높이 유지
+            Vector3 d = p - transform.position;
+            Vector3 np = Vector3.MoveTowards(transform.position, p, speed * dt);
+            if (data.habitat == Habitat.Sky) transform.position = np;
+            else d = SteerMove(np - transform.position, speed, dt, d);
+            d.y = 0;
+            if (d.sqrMagnitude > 0.001f) transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(d), 6f * dt);
+        }
+
+        void Leave(float dt)
+        {
+            Vector3 p = transform.position;
+            Vector3 dir = new Vector3(p.x, 0, p.z);
+            dir = dir.sqrMagnitude < 0.01f ? Vector3.forward : dir.normalized;
+            MoveTo(dir * (S.boundaryRadius + 8f) + Vector3.up * DepthY, Speed * 2f, dt);
+            if (Flat(transform.position) > S.boundaryRadius + 5f) Destroy(gameObject);
+        }
+
+        /// 놓쳤을 때: 빠르게, 깊이, 지그재그로 먼 바다 쪽으로 도망
+        void StartEscape()
+        {
+            if (data.habitat == Habitat.Sky) return; // 육지 생물도 물로 뛰어들어 잠수
+            escapeTimer = B.escapeDuration;
+            var pl = Player;
+            Vector3 away = pl != null ? transform.position - pl.transform.position : transform.position;
+            away.y = 0f;
+            Vector3 outward = new Vector3(transform.position.x, 0f, transform.position.z);
+            escapeDir = (away.normalized + outward.normalized * 0.6f).normalized;
+            if (escapeDir.sqrMagnitude < 0.01f) escapeDir = Vector3.forward;
+        }
+
+        /// 도주: 물 쪽으로 곧장 빠르게 (잠수하지 않아서 쫓아가 다시 잡을 수 있음). 도주 시간이 끝나면 완전히 놓침
+        void EscapeAI(float dt)
+        {
+            escapeTimer -= dt;
+            // 시간이 다 돼도 육지에서는 안 사라짐: 바다에 들어가야만 잠수해서 사라짐
+            if (escapeTimer <= 0f)
+            {
+                if (InWater(transform.position)) { gone = true; vanish = true; return; }
+                escapeTimer = 0.05f;
+            }
+            var pl = Player;
+            Vector3 away = pl != null ? transform.position - pl.transform.position : escapeDir;
+            away.y = 0f;
+            Vector3 outward = new Vector3(transform.position.x, 0f, transform.position.z);
+            Vector3 want = (away.normalized + outward.normalized * 0.6f).normalized;
+            if (want.sqrMagnitude > 0.01f) escapeDir = Vector3.Slerp(escapeDir, want, dt * 1.5f).normalized;
+            Vector3 dest = S.ClampToWater(transform.position + escapeDir * 5f);
+            dest.y = InWater(transform.position) ? DepthY : S.GroundY(dest) + FootOffset;
+            float escSpd = Speed * B.escapeSpeedMult;
+            // 펠리컨보다 빠르면 절대 못 따라잡으므로, 펠리컨 헤엄 속도보다 살짝 느리게 상한
+            var pc = pl != null ? pl.GetComponent<PelicanController>() : null;
+            if (pc != null) escSpd = Mathf.Min(escSpd, pc.moveSpeed * Mathf.Sqrt(pl.size) * B.escapeMaxVsPelican);
+            MoveTo(dest, escSpd, dt);
+        }
+
+        // 완전히 놓침: 가라앉으며 사라짐 (다시 못 잡음)
+        void Vanish(float dt)
+        {
+            vanishT += dt;
+            if (InWater(transform.position)) transform.position += Vector3.down * 3f * dt;
+            else transform.localScale = Vector3.one * size * VisualScale * Mathf.Max(0f, 1f - vanishT / 1.2f);
+            if (vanishT > 1.2f) Destroy(gameObject);
+        }
+
+        void WaterAI(float dt)
+        {
+            var pl = Player;
+            if (escapeTimer > 0f) { EscapeAI(dt); return; }
+            if (data.isThief && ThiefAI(dt)) return;
+            if (fleeTimer > 0 && pl != null)
+            {
+                Vector3 away = transform.position - pl.transform.position; away.y = 0;
+                if (away.sqrMagnitude < 0.01f) away = Vector3.forward;
+                Vector3 dest = S.ClampToWater(transform.position + away.normalized * 4f); dest.y = DepthY;
+                MoveTo(dest, Speed * 1.8f, dt);
+                return;
+            }
+            if (data.aggressive && pl != null && pl.InWater && Flat(pl.transform.position - transform.position) < 8f)
+            {
+                Vector3 pp = pl.transform.position;
+                MoveTo(new Vector3(pp.x, DepthY, pp.z), Speed * 1.4f, dt);
+                if (Flat(pp - transform.position) < 1.2f + 0.4f * pl.size && biteCd <= 0)
+                {
+                    biteCd = 1.5f;
+                    pl.TakeDamage(B.pelicanHp[0] / Mathf.Max(1, data.hitsToKillAt1x));
+                }
+                return;
+            }
+            retarget -= dt;
+            if (retarget <= 0 || Flat(target - transform.position) < 0.5f)
+            {
+                bool toLand = false;
+                if (Lured) { Vector2 o = Random.insideUnitCircle * 4f; target = S.ClampToWater(lurePos + new Vector3(o.x, 0f, o.y)); retarget = Random.Range(1.5f, 3f); }
+                else if (data.amphibious && Random.value < 0.4f) { target = S.RandomLandPos(); toLand = true; } // 수륙양용: 가끔 섬 위로 올라와 돌아다님
+                else target = PickWaterTarget();
+                if (!toLand) target.y = DepthY;
+                if (!Lured) retarget = Random.Range(4f, 10f);
+            }
+            MoveTo(target, Speed, dt);
+        }
+
+        void LandAI(float dt)
+        {
+            if (escapeTimer > 0f) { EscapeAI(dt); return; }
+            var pl = Player;
+            Vector3 p = transform.position;
+            if (fleeTimer > 0 && pl != null)
+            {
+                Vector3 away = p - pl.transform.position; away.y = 0;
+                Vector3 dest = p + away.normalized * 3f;
+                var h = new Vector2(dest.x, dest.z);
+                if (h.magnitude > S.islandRadius - 1f) h = h.normalized * (S.islandRadius - 1f);
+                MoveTo(new Vector3(h.x, S.GroundY(new Vector3(h.x, 0f, h.y)) + FootOffset, h.y), Speed * 1.6f, dt);
+                return;
+            }
+            retarget -= dt;
+            if (retarget <= 0 || Flat(target - p) < 0.3f) { target = S.RandomLandPos(); target.y += FootOffset - 0.1f; retarget = Random.Range(3f, 7f); }
+            MoveTo(target, Speed * 0.6f, dt);
+        }
+
+        bool orbiting; float orbitAngle, orbitDir = 1f;
+        /// 독수리가 펠리컨 바로 앞에서 쪼는 중인지 (쪼기 모션용)
+        public bool Attacking { get; private set; }
+        /// 쪼아서 데미지를 준 횟수 (늘어날 때마다 쪼기 모션 한 번)
+        public int PeckCount { get; private set; }
+
+        void SkyAI(float dt)
+        {
+            var pl = Player;
+            if (pl == null) return;
+            Vector3 head = pl.transform.position + Vector3.up * (1.7f * pl.size);
+            if (fleeTimer > 0)
+            {
+                Attacking = false;
+                // 도망: 멈춰 떠 있지 않고 펠리컨 주위 하늘을 크게 빙빙 돌며 활공하다가, 시간이 끝나면 다시 내려와 공격
+                Vector3 rel = transform.position - head; rel.y = 0;
+                if (!orbiting) { orbiting = true; orbitAngle = Mathf.Atan2(rel.z, rel.x); orbitDir = Random.value < 0.5f ? 1f : -1f; }
+                float R = 12f + 2f * Mathf.Sin(Time.time * 0.7f);
+                float spd = 9f * data.speedMult;
+                orbitAngle += orbitDir * Mathf.Min(spd * 0.6f, 12f) / R * dt;
+                Vector3 goal = head + new Vector3(Mathf.Cos(orbitAngle), 0f, Mathf.Sin(orbitAngle)) * R + Vector3.up * (7f + 1.5f * Mathf.Sin(Time.time * 1.1f));
+                MoveTo(goal, spd, dt);
+                return;
+            }
+            orbiting = false;
+            // 공격 위치: 펠리컨 머리 높이, 부리가 머리에 닿도록 살짝 앞에서 (허공 쪼기 방지)
+            Vector3 pp = pl.transform.position;
+            Vector3 side = transform.position - pp; side.y = 0f;
+            side = side.sqrMagnitude < 0.01f ? pl.transform.forward : side.normalized;
+            Vector3 strike = pp + Vector3.up * (1.2f * pl.size) + side * (0.3f * pl.size + 0.35f);
+            MoveTo(strike, 7f * data.speedMult, dt);
+            // 가까우면 펠리컨 머리를 바라보며 쪼기
+            Attacking = Vector3.Distance(transform.position, strike) < 1.2f + 0.4f * pl.size;
+            if (Attacking)
+            {
+                Vector3 look = pp - transform.position; look.y = 0f;
+                if (look.sqrMagnitude > 0.001f) transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(look), 10f * dt);
+            }
+            if (Vector3.Distance(transform.position, strike) < 0.35f + 0.15f * pl.size && biteCd <= 0) // 머리 바로 앞까지 와야 쫄 수 있음
+            {
+                biteCd = B.eaglePeckInterval;
+                PeckCount++;
+                pl.TakeDamage(B.pelicanHp[0] / Mathf.Max(1, B.eaglePecksToKill1x));
+            }
+        }
+
+        // 수달: 바닥/상자/모닥불/수면의 아이템 하나를 노림
+        bool ThiefAI(float dt)
+        {
+            if (carrying != null)
+            {
+                Vector3 p = transform.position;
+                Vector3 dir = new Vector3(p.x, 0, p.z);
+                dir = dir.sqrMagnitude < 0.01f ? Vector3.forward : dir.normalized;
+                MoveTo(dir * (S.islandRadius + 12f) + Vector3.up * S.WaterY, Speed * 1.5f, dt);
+                // 바다에 들어가면 수면에서 헤엄쳐 멀어지다가 잠수해서 사라짐
+                if (InWater(transform.position)) swimAway += dt;
+                if (swimAway > 3.5f)
+                {
+                    Destroy(carrying.gameObject);
+                    carrying = null;
+                    gone = true; vanish = true;
+                }
+                return true;
+            }
+            if (stealTarget != null && !stealTarget.OnGround) stealTarget = null;
+            if (stealTarget == null)
+            {
+                stealCheck -= dt;
+                if (stealCheck > 0) return false;
+                stealCheck = Random.Range(6f, 12f);
+                stealTarget = PickLoot();
+                if (stealTarget == null) return false;
+            }
+            Vector3 tp = stealTarget.transform.position;
+            MoveTo(tp, Speed * 1.5f, dt);
+            if (Vector3.Distance(transform.position, tp) < 0.6f + 0.3f * data.visualLength * size * VisualScale)
+            {
+                var loot = stealTarget;
+                stealTarget = null;
+                if (InWater(tp))
+                {
+                    Destroy(loot.gameObject);
+                    gone = true;
+                    GameManager.I.Toast("수달이 물건을 물고 잠수했다!");
+                }
+                else
+                {
+                    carrying = loot;
+                    var hands = FindDeep(transform, "Hands");
+                    loot.Attach(hands != null ? hands : transform); // 손(앞발) 위에 올려서 들고 감
+                    GameManager.I.Toast("수달이 물건을 훔쳐간다! 물에 들어가기 전에 잡으세요");
+                }
+            }
+            return true;
+        }
+
+        static Transform FindDeep(Transform t, string n)
+        {
+            if (t.name == n) return t;
+            foreach (Transform c in t) { var r = FindDeep(c, n); if (r != null) return r; }
+            return null;
+        }
+
+        WorldItem PickLoot()
+        {
+            WorldItem best = null;
+            int bestScore = -1;
+            foreach (var w in WorldItem.All)
+            {
+                if (w == null || !w.OnGround || w.gameObject == gameObject) continue;
+                int score = Random.Range(0, 10) + (w.deathDrop ? 20 : 0);
+                if (score > bestScore) { bestScore = score; best = w; }
+            }
+            return best;
+        }
+    }
+
+    /// 토하기용 기록 (최근에 먹은 생물)
+    [System.Serializable]
+    public class EatenRecord
+    {
+        public CreatureData data;
+        public float size;
+        public SizeTier tier;
+        public int escapes;
+        public bool gun, cooked;
+        public int vomitCount;
+        public float hunger, growth;
+
+        public EatenRecord(Creature c, float hunger, float growth)
+        {
+            data = c.data; size = c.size; tier = c.tier; escapes = c.escapes;
+            gun = c.killedByGun; cooked = c.cooked; vomitCount = c.vomitCount;
+            this.hunger = hunger; this.growth = growth;
+        }
+    }
+}

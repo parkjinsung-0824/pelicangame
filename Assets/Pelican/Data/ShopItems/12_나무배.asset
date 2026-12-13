@@ -1,0 +1,33 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8e8d1e38a45ed40429045973a7e66f45, type: 3}
+  m_Name: "12_\uB098\uBB34\uBC30"
+  m_EditorClassIdentifier: Assembly-CSharp::Pelican.ShopItemData
+  displayName: Rowboat
+  description: Slow but steady.
+  kind: 13
+  priceRareUnits: 10
+  fixedPrice: 1000
+  limitPerVisit: 1
+  alwaysListed: 1
+  listChance: 1
+  boatSpeed: 15
+  boatStyle: 0
+  seats: 2
+  seatPositions:
+  - {x: 0, y: 0.43, z: 0.4}
+  - {x: 0, y: 0.13, z: -0.9}
+  draft: 0.12
+  modelScale: {x: 1, y: 1, z: 1}
+  ammoFor: 5
+  prefab: {fileID: 8146650920932173465, guid: 9aca5f33fb5d9c6448e326508b336cb1, type: 3}
+  icon: {fileID: 21300000, guid: 5a72eaac8c23ffa4482a979b9f8536da, type: 3}

@@ -1,0 +1,466 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Pelican
+{
+    /// 좌클릭(누르고 있기)으로 고개를 떨어뜨려 부리로 잡기 → 부리에 닿은 것만 잡힘
+    /// 잡은 생물은 부리에 고정, 마우스를 흔들면 데미지 (고개도 따라 흔들림)
+    /// E 상호작용(먹기 모션), G 토하기, Q 던지기, 1~9 인벤토리, 총 쏘기
+    public class PelicanInteractor : MonoBehaviour
+    {
+        [Tooltip("부리 끝 (래그돌이 있으면 자동으로 물리 부리 끝으로 옮겨짐)")] public Transform beak;
+        public Camera cam;
+
+        [Header("잡기")]
+        [Tooltip("부리 끝에서 이 반경 안에 닿으면 잡힘 (펠리컨 크기 배율 곱)")] public float beakRadius = 0.3f;
+        [Tooltip("부리 끝에서 아래로 물속까지 닿는 길이 (크기 배율 곱)")] public float beakDip = 0.7f;
+        [Tooltip("고개를 이만큼 숙였을 때부터 잡힘 (0~1)")] [Range(0, 1)] public float reachToGrab = 0.6f;
+        [Tooltip("독수리처럼 머리 근처에 있는 하늘 생물을 잡는 거리")] public float skyGrabRange = 1.1f;
+
+        [Header("흔들기 / 기타")]
+        [Tooltip("물린 생물이 흔들리는 속도(펠리컨 몸 기준, m/s)가 이 값이면 흔들기 데미지 100%")] public float shakeFullMotion = 4f;
+        [Tooltip("이 속도 이하로 흔들리면 데미지 없음")] public float shakeMinMotion = 0.6f;
+        [Tooltip("데미지 곡선 (1 = 흔든 만큼 비례, 2 이상 = 약하게 흔들면 거의 안 들어가고 격하게 흔들수록 확 늘어남)")] public float shakeCurve = 2f;
+        [Tooltip("물고 나서 이 시간(초) 동안은 데미지 없음 (무는 순간 튀는 움직임 무시)")] public float shakeSettleTime = 0.25f;
+        [Tooltip("회전 흔들림 반영 비율 (초당 회전 각도 → m/s 환산)")] public float shakeAngularWeight = 0.008f;
+
+        [Header("크리티컬 (육지에서 물고 흔들다 바닥에 세게 내리치기)")]
+        [Tooltip("크리티컬 데미지 = 흔들기 1초 데미지 × 이 값")] public float critMultiplier = 3f;
+        [Tooltip("바닥에 닿는 순간 아래로 이 속도(m/s) 이상이면 크리티컬")] public float critImpactSpeed = 3f;
+        [Tooltip("크리티컬 후 생물이 바닥에서 이만큼(m) 떴다가 다시 부딪혀야 또 들어감")] public float critRearmHeight = 0.2f;
+        [Tooltip("크리티컬 최소 간격(초)")] public float critMinInterval = 0.4f;
+        [Tooltip("더 세게 내리칠수록 데미지 증가: 부딪힌 속도가 기준 속도의 몇 배까지 데미지에 반영할지")] public float critMaxSpeedMult = 3f;
+        [Tooltip("토할 수 있는 최근 먹은 개수")] public int vomitMemory = 3;
+        public float throwSpeed = 8f;
+
+        [Header("런타임")]
+        public WorldItem heldItem;
+        public Creature heldCreature;
+        [Tooltip("좌클릭으로 물고 있는 중 (떼면 놓음)")] public bool handGrab;
+        public readonly List<EatenRecord> eaten = new List<EatenRecord>();
+
+        PelicanStats stats;
+        PelicanController ctrl;
+        PelicanInventory inv;
+        PelicanWobble wobble;
+        float gunCooldown, bloodTimer, harpoonCd;
+        bool needRelease;
+        bool wasHolding;
+        GameManager GM { get { return GameManager.I; } }
+
+        public bool HoldingSniper { get { return heldItem != null && heldItem.kind == ItemKind.Sniper; } }
+        public bool Shaking { get { return heldCreature != null; } }
+        /// 좌클릭을 누르고 빈 부리로 고개를 숙이는 중
+        public bool Reaching { get; private set; }
+
+        void Awake()
+        {
+            stats = GetComponent<PelicanStats>();
+            ctrl = GetComponent<PelicanController>();
+            inv = GetComponent<PelicanInventory>();
+            wobble = GetComponent<PelicanWobble>();
+            if (cam == null) cam = Camera.main;
+            // 참조가 끊겨도 자동으로 찾음
+            if (beak == null) { var b = GameObject.Find("BeakPoint (무는 위치)"); if (b != null) beak = b.transform; }
+            if (beak == null)
+            {
+                var m = PelicanWobble.FindModel(transform);
+                if (m != null) foreach (var t in m.GetComponentsInChildren<Transform>(true)) if (t.name == "BeakTip") { beak = t; break; }
+            }
+        }
+
+        void Update()
+        {
+            gunCooldown -= Time.deltaTime;
+            harpoonCd -= Time.deltaTime;
+
+            if (heldCreature != null)
+            {
+                if (heldCreature.dead) { heldItem = heldCreature.GetComponent<WorldItem>(); heldCreature = null; }
+                else if (!heldCreature.grabbed) { heldCreature = null; needRelease = true; } // 놓쳤으면 좌클릭을 한 번 떼야 다시 잡을 수 있음
+            }
+            if (heldItem != null && !heldItem.held) heldItem = null;
+            if (heldItem == null && heldCreature == null) handGrab = false;
+            // 부리에 있던 게 사라지면(먹기·사용·넣기·던지기·놓침 등) 좌클릭을 한 번 떼야 다시 집을 수 있음
+            bool holding = heldItem != null || heldCreature != null;
+            if (wasHolding && !holding) needRelease = true;
+            wasHolding = holding;
+
+            Reaching = false;
+            if (GM.inputBlocked) return;
+            var k = Keyboard.current;
+            var m = Mouse.current;
+            if (k == null || m == null) return;
+            var rag = GetComponent<PelicanRagdoll>();
+            bool down = rag != null && rag.IsDown;
+
+            // 보트 타는 중: 이동·화면 돌리기만. 잡기·공격·던지기·인벤토리 불가, E 로 내리기
+            if (ctrl != null && ctrl.RidingBoat)
+            {
+                if (k.eKey.wasPressedThisFrame || k.spaceKey.wasPressedThisFrame) ctrl.ExitBoat(); // E 또는 스페이스로 내림
+                return;
+            }
+
+            if (!m.leftButton.isPressed) needRelease = false;
+            bool lmb = m.leftButton.isPressed && !down;
+            if (m.leftButton.wasPressedThisFrame && heldItem != null && !handGrab && heldItem.kind == ItemKind.Harpoon) FireHarpoon(); // 물에서도 쏠 수 있음
+            else if (m.leftButton.wasPressedThisFrame && heldItem != null && !handGrab && Names.IsGun(heldItem.kind))
+            {
+                if (ctrl.InWater) GM.Toast("물에서는 총을 쓸 수 없어요");
+                else Fire(heldItem.kind);
+            }
+
+            Reaching = lmb && !needRelease && heldItem == null && heldCreature == null;
+            if (Reaching && (wobble == null || wobble.Reach >= reachToGrab)) TryGrabAtBeak();
+            if (handGrab && !lmb) LetGo();
+
+            if (heldCreature != null) Shake(m);
+
+            if (k.eKey.wasPressedThisFrame) Interact();
+            if (k.gKey.wasPressedThisFrame) Vomit();
+            if (k.qKey.wasPressedThisFrame) Throw();
+            for (int i = 0; i < PelicanInventory.Max; i++)
+                if (k[Key.Digit1 + i].wasPressedThisFrame) Slot(i);
+        }
+
+        // ---------- 잡기: 부리에 닿은 것만 ----------
+        void TryGrabAtBeak()
+        {
+            if (beak == null) return;
+            float s = stats.size;
+            Vector3 tip = beak.position;
+            var hits = new List<Collider>(Physics.OverlapCapsule(tip, tip + Vector3.down * (beakDip * s), beakRadius * s, ~0, QueryTriggerInteraction.Collide));
+
+            float best = float.MaxValue;
+            Creature bestC = null;
+            WorldItem bestW = null;
+            foreach (var h in hits)
+            {
+                if (h == null || h.transform.IsChildOf(transform) || PelicanRagdoll.IsOwnPart(h)) continue;
+                var c = h.GetComponentInParent<Creature>();
+                if (c != null && !c.dead && !c.grabbed && !c.gone)
+                {
+                    float d = (c.transform.position - tip).sqrMagnitude;
+                    if (d < best) { best = d; bestC = c; bestW = null; }
+                    continue;
+                }
+                var w = h.GetComponentInParent<WorldItem>();
+                if (w != null && w.OnGround)
+                {
+                    float d = (w.transform.position - tip).sqrMagnitude;
+                    if (d < best) { best = d; bestW = w; bestC = null; }
+                }
+            }
+            // 하늘 생물(독수리)은 머리 근처에 있으면 잡힘
+            if (bestC == null && bestW == null)
+            {
+                Vector3 headPos = transform.position + Vector3.up * (1.6f * s);
+                foreach (var c in Creature.Alive)
+                {
+                    if (c == null || c.dead || c.grabbed || c.data == null || c.data.habitat != Habitat.Sky) continue;
+                    if ((c.transform.position - headPos).magnitude < skyGrabRange * s) { bestC = c; break; }
+                }
+            }
+            if (bestC != null) { heldCreature = bestC; bestC.OnGrabbed(beak); handGrab = true; }
+            else if (bestW != null) { heldItem = bestW; bestW.Attach(beak); handGrab = true; }
+        }
+
+        /// 좌클릭을 떼면 놓음 (살아 있는 생물은 도망, 물건은 그 자리에 떨어짐)
+        void LetGo()
+        {
+            handGrab = false;
+            if (heldCreature != null) { heldCreature.Release(false); heldCreature = null; }
+            if (heldItem != null) { var w = heldItem; heldItem = null; w.Drop(transform.forward * 1f); }
+        }
+
+        Creature shakeTracked;
+        Vector3 lastHeldLocal;
+        Quaternion lastHeldRot;
+        float shakeSettle;
+
+        Vector3 critLastPos;
+        bool critArmed = true;
+        float critTimer;
+
+        /// 물고 있는 생물이 바닥이나 수면에 세게 부딪히면 크리티컬 한 방. 다시 떴다가 부딪히면 또 들어감
+        void CheckCrit(Creature c, float dt)
+        {
+            Vector3 p = c.transform.position;
+            float vy = (p.y - critLastPos.y) / dt;
+            critLastPos = p;
+            critTimer -= dt;
+            float bottom, ground;
+            if (!CreatureGround(c, out bottom, out ground)) return;
+            float gap = bottom - ground;
+            if (gap > critRearmHeight) critArmed = true;
+            if (critArmed && critTimer <= 0f && gap <= 0.05f && -vy >= critImpactSpeed)
+            {
+                critArmed = false;
+                critTimer = critMinInterval;
+                float speedMult = Mathf.Clamp(-vy / Mathf.Max(0.01f, critImpactSpeed), 1f, Mathf.Max(1f, critMaxSpeedMult));
+                float critDmg = stats.ShakeDps * critMultiplier * speedMult; // 세게 부딪힐수록 더 큰 데미지
+                var rr = c.GetComponentsInChildren<Renderer>();
+                Vector3 top = p + Vector3.up * 0.5f;
+                if (rr.Length > 0) { var bb = rr[0].bounds; foreach (var r in rr) bb.Encapsulate(r.bounds); top = new Vector3(bb.center.x, bb.max.y + 0.2f, bb.center.z); }
+                DamagePopup.Spawn(top, critDmg, DamagePopup.critColor, 1.4f); // 크리티컬은 빨간 큰 숫자
+                c.Damage(critDmg, false, false);
+                SpawnBlood(p);
+            }
+        }
+
+        /// 물린 생물 몸 맨 아래 높이와 그 밑 바닥 높이 (자기 몸·생물·굴러다니는 물건 제외)
+        bool CreatureGround(Creature c, out float bottom, out float ground)
+        {
+            bottom = ground = 0f;
+            var rs = c.GetComponentsInChildren<Renderer>();
+            if (rs.Length == 0) return false;
+            var b = rs[0].bounds;
+            foreach (var r in rs) b.Encapsulate(r.bounds);
+            bottom = b.min.y;
+            float best = float.MinValue;
+            foreach (var h in Physics.RaycastAll(new Vector3(b.center.x, b.max.y + 1f, b.center.z), Vector3.down, b.size.y + 3f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                var col = h.collider;
+                if (PelicanRagdoll.IsOwnPart(col) || col.transform.IsChildOf(transform) || col.transform.IsChildOf(c.transform)) continue;
+                var rb = col.attachedRigidbody;
+                if (rb != null && !rb.isKinematic) continue;
+                if (h.point.y <= b.max.y && h.point.y > best) best = h.point.y;
+            }
+            // 바다 위에서는 수면도 바닥으로 침 → 물고 있는 생물을 수면에 세게 내리쳐도 크리티컬
+            best = best == float.MinValue ? Sea.Level : Mathf.Max(best, Sea.Level);
+            ground = best;
+            return true;
+        }
+
+        /// 데미지 = 물린 생물이 실제로 흔들린 만큼 (걸어서 이동한 건 빼고, 몸·고개를 돌려 휘두른 건 포함)
+        void Shake(Mouse m)
+        {
+            float dt = Mathf.Max(Time.deltaTime, 0.0001f);
+            var target = heldCreature;
+            float s = Mathf.Max(0.5f, stats.size);
+            // 펠리컨 위치 기준(이동은 빼고), 회전은 포함 → 몸을 돌려 고개를 휘둘러도 데미지
+            Vector3 local = (target.transform.position - transform.position) / s;
+            Quaternion rot = target.transform.rotation;
+            if (shakeTracked != target) { shakeTracked = target; lastHeldLocal = local; lastHeldRot = rot; shakeSettle = shakeSettleTime; critLastPos = target.transform.position; critArmed = true; critTimer = 0f; return; }
+            float lin = (local - lastHeldLocal).magnitude / dt;
+            float ang = Quaternion.Angle(rot, lastHeldRot) / dt;
+            lastHeldLocal = local; lastHeldRot = rot;
+            shakeSettle -= dt;
+            if (shakeSettle > 0f) { critLastPos = target.transform.position; return; }
+            CheckCrit(target, dt);
+            if (target.dead) return;
+            float motion = lin + ang * shakeAngularWeight;
+            float factor = Mathf.Pow(Mathf.Clamp01((motion - shakeMinMotion) / Mathf.Max(0.01f, shakeFullMotion - shakeMinMotion)), Mathf.Max(0.1f, shakeCurve));
+            if (factor <= 0f) return;
+            target.Damage(stats.ShakeDps * factor * Time.deltaTime, false);
+            bloodTimer -= Time.deltaTime;
+            if (bloodTimer <= 0f) { bloodTimer = 0.12f; SpawnBlood(target.transform.position); }
+        }
+
+        void SpawnBlood(Vector3 p)
+        {
+            var d = Placeholder.Part(PrimitiveType.Sphere, null, p, Vector3.one * 0.08f, new Color(0.7f, 0.05f, 0.05f));
+            d.name = "피 (임시)";
+            d.AddComponent<SphereCollider>();
+            var rb = d.AddComponent<Rigidbody>();
+            rb.linearVelocity = Random.insideUnitSphere * 2f;
+            Destroy(d, 4f);
+        }
+
+        // ---------- E ----------
+        void Interact()
+        {
+            if (heldItem != null)
+            {
+                var w = heldItem;
+                switch (w.kind)
+                {
+                    case ItemKind.Corpse: EatCorpse(w); break;
+                    case ItemKind.Coin: GM.AddCoins(w.coinAmount); GM.Toast("+" + w.coinAmount + " 코인"); Consume(w); break;
+                    case ItemKind.Medkit: stats.HealPct(0.7f); Consume(w); break;
+                    case ItemKind.Bandage: stats.HealPct(0.1f); Consume(w); break;
+                    case ItemKind.Canned: stats.Eat(stats.MaxHunger * 0.5f); if (wobble != null) wobble.PlayEat(); Consume(w); break;
+                    case ItemKind.Steroid: stats.GrowPercent(GM.balance.steroidGrowth); if (wobble != null) wobble.PlayEat(); GM.Toast("몸이 커졌다! (+" + Mathf.RoundToInt(GM.balance.steroidGrowth * 100f) + "%)"); Consume(w); break;
+                    case ItemKind.Map:
+                        if (w.mapIndex == StoryManager.PrinceMap) GM.Toast("왕자가 있는 섬으로 가는 길이 표시된다");
+                        else
+                        {
+                            GM.navTarget = w.mapIndex;
+                            var qi = QuestIsland.Get(w.mapIndex);
+                            GM.Toast((w.mapIndex + 1) + "번 섬" + (qi != null ? " (" + qi.displayName + ")" : "") + "으로 가는 길이 표시된다");
+                        }
+                        int usedMap = w.mapIndex;
+                        Consume(w);
+                        if (StoryManager.I != null) StoryManager.I.OnMapUsed(usedMap);
+                        break;
+                    case ItemKind.Harpoon: GM.Toast("인벤토리에 넣었다가 꺼내서 좌클릭으로 쏴요"); break;
+                    case ItemKind.Prince:
+                        var npcNear = Interactable.Nearest(transform.position, stats.size);
+                        if (npcNear is QuestNPC) npcNear.Interact(this);
+                        else GM.Toast("인어에게 데려가세요");
+                        break;
+                    case ItemKind.Bait: GM.Toast("집 섬 연못에 넣으면 섬이 업그레이드돼요"); break;
+                    case ItemKind.Worm: GM.Toast("[Q]로 물에 던지면 물고기들이 몰려와요"); break;
+                    case ItemKind.Bomb: GM.Toast("[Q]로 던지면 터져요"); break;
+                    default: GM.Toast("총은 인벤토리에 넣었다가 꺼내서 좌클릭으로 쏴요"); break;
+                }
+                return;
+            }
+            var near = Interactable.Nearest(transform.position, stats.size);
+            if (near != null) { near.Interact(this); return; }
+            if (MerchantShip.I != null && MerchantShip.I.CanShop(transform.position) && ShopUI.I != null) ShopUI.I.Open();
+        }
+
+        void Consume(WorldItem w) { heldItem = null; handGrab = false; Destroy(w.gameObject); }
+
+        void EatCorpse(WorldItem w)
+        {
+            var c = w.creature;
+            float h, g;
+            stats.Eat(c.HungerValue, out h, out g);
+            eaten.Add(new EatenRecord(c, h, g));
+            while (eaten.Count > vomitMemory) eaten.RemoveAt(0);
+            if (wobble != null) wobble.PlayEat();
+            Consume(w);
+        }
+
+        // ---------- G 토하기 ----------
+        void Vomit()
+        {
+            if (eaten.Count == 0) { GM.Toast("토할 게 없어요"); return; }
+            var r = eaten[eaten.Count - 1];
+            eaten.RemoveAt(eaten.Count - 1);
+            stats.hunger = Mathf.Max(0f, stats.hunger - r.hunger);
+            stats.Ungrow(r.growth);
+            Spawner.I.SpawnCorpse(r, beak.position + transform.forward * 0.6f);
+            GM.Toast(r.data.displayName + "을(를) 토했다");
+        }
+
+        // ---------- Q 던지기 ----------
+        void Throw()
+        {
+            if (heldCreature != null) { heldCreature.Release(false); heldCreature = null; handGrab = false; return; }
+            if (heldItem == null) return;
+            var w = heldItem;
+            heldItem = null;
+            handGrab = false;
+            Vector3 dir = cam != null ? cam.transform.forward : transform.forward;
+            w.Drop(dir * throwSpeed + Vector3.up * 2f);
+            if (w.kind == ItemKind.Bomb && w.GetComponent<Bomb>() == null) w.gameObject.AddComponent<Bomb>();
+            if (w.kind == ItemKind.Worm && w.GetComponent<WormLure>() == null) w.gameObject.AddComponent<WormLure>();
+        }
+
+        // ---------- 1~9 인벤토리 ----------
+        void Slot(int i)
+        {
+            if (i >= inv.Capacity) return;
+            if (heldItem != null)
+            {
+                if (inv.slots[i] != null) { GM.Toast("이미 차 있는 칸이에요"); return; }
+                inv.slots[i] = heldItem;
+                heldItem.Store();
+                heldItem = null;
+                handGrab = false;
+            }
+            else if (heldCreature == null && inv.slots[i] != null)
+            {
+                heldItem = inv.slots[i];
+                inv.slots[i] = null;
+                heldItem.Attach(beak);
+                handGrab = false; // 인벤토리에서 꺼낸 물건은 좌클릭 없이 들고 있음
+            }
+        }
+
+        public void DropHeld()
+        {
+            handGrab = false;
+            if (heldCreature != null) { heldCreature.Release(false); heldCreature = null; }
+            if (heldItem != null) { heldItem.deathDrop = true; heldItem.Drop(Vector3.up * 2f); heldItem = null; }
+        }
+
+        // ---------- 고래용 작살 ----------
+        void FireHarpoon()
+        {
+            if (cam == null) return;
+            if (harpoonCd > 0f) { GM.Toast("작살 재장전 중... " + Mathf.CeilToInt(harpoonCd) + "초"); return; }
+            harpoonCd = StoryManager.I != null ? StoryManager.I.harpoonCooldown : 10f;
+            var ray = cam.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+            var hits = Physics.RaycastAll(ray, 200f, ~0, QueryTriggerInteraction.Collide);
+            System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+            foreach (var h in hits)
+            {
+                if (h.transform.IsChildOf(transform) || PelicanRagdoll.IsOwnPart(h.collider)) continue;
+                var c = h.collider.GetComponentInParent<Creature>();
+                if (h.collider.isTrigger && c == null) continue;
+                if (c != null && !c.dead) { HarpoonShot.Hit(c, h.point); GM.Toast(c.brain is WhaleBrain ? "작살 명중! 1초 뒤 폭발" : "작살은 고래에게만 통한다"); }
+                else { var mark = Placeholder.Part(PrimitiveType.Sphere, null, h.point, Vector3.one * 0.2f, new Color(0.6f, 0.4f, 0.2f)); Destroy(mark, 0.4f); }
+                return;
+            }
+        }
+
+        // ---------- 총 ----------
+        void Fire(ItemKind kind)
+        {
+            if (gunCooldown > 0f || cam == null) return;
+            float dmg; int pellets = 1; float spread = 0f;
+            switch (kind)
+            {
+                case ItemKind.Pistol: dmg = 30f; gunCooldown = 0.5f; break;
+                case ItemKind.Shotgun: dmg = 10f; pellets = 8; spread = 0.05f; gunCooldown = 1.2f; break;
+                default: dmg = 150f; gunCooldown = 1.5f; break;
+            }
+            for (int p = 0; p < pellets; p++)
+            {
+                var ray = cam.ViewportPointToRay(new Vector3(0.5f + Random.Range(-spread, spread), 0.5f + Random.Range(-spread, spread), 0f));
+                var hits = Physics.RaycastAll(ray, 150f, ~0, QueryTriggerInteraction.Collide);
+                System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+                foreach (var h in hits)
+                {
+                    if (h.transform.IsChildOf(transform) || PelicanRagdoll.IsOwnPart(h.collider)) continue;
+                    var c = h.collider.GetComponentInParent<Creature>();
+                    if (h.collider.isTrigger && c == null) continue;
+                    if (c != null && !c.dead) c.Damage(dmg, true);
+                    var mark = Placeholder.Part(PrimitiveType.Sphere, null, h.point, Vector3.one * 0.15f, Color.yellow);
+                    Destroy(mark, 0.2f);
+                    break;
+                }
+            }
+        }
+
+        // ---------- HUD 안내 ----------
+        public string Prompt
+        {
+            get
+            {
+                if (ctrl != null && ctrl.RidingBoat) return ""; // 배 타는 중엔 안내 글자 없음
+                if (heldCreature != null) return "마우스를 흔들어서 잡으세요! (좌클릭을 떼면 놓침)";
+                if (heldItem != null)
+                {
+                    switch (heldItem.kind)
+                    {
+                        case ItemKind.Corpse: return "[E] 먹기   [1~9] 넣기   [Q] 던지기";
+                        case ItemKind.Coin: return "[E] 지갑에 넣기 (" + heldItem.coinAmount.ToString("N0") + "원)   [Q] 던지기"; // 집은 돈이 얼마인지 보임
+                        case ItemKind.Medkit:
+                        case ItemKind.Bandage: return "[E] 사용   [1~9] 넣기";
+                        case ItemKind.Canned: return "[E] 먹기   [1~9] 넣기";
+                        case ItemKind.Steroid: return "[E] 사용 (몸이 커짐)   [1~9] 넣기";
+                        case ItemKind.Map: return "[E] 지도 펼치기   [1~9] 넣기";
+                        case ItemKind.Bait: return "집 섬 연못에 넣기   [1~9] 넣기   [Q] 던지기";
+                        case ItemKind.Worm: return "[Q] 물에 던지기   [1~9] 넣기";
+                        case ItemKind.Bomb: return "[Q] 던지기 (펑!)   [1~9] 넣기";
+                        case ItemKind.Harpoon: return handGrab ? "[1~9] 넣기 → 꺼내서 쏘기" : "[좌클릭] 작살 발사 (" + (harpoonCd > 0f ? Mathf.CeilToInt(harpoonCd) + "초 뒤" : "준비됨") + ")   [Q] 던지기";
+                        case ItemKind.Prince: return "인어에게 데려가기   [1~9] 넣기";
+                        default:
+                            if (handGrab) return "[1~9] 넣기 → 꺼내서 쏘기";
+                            return ctrl != null && ctrl.InWater ? "물에서는 총을 쓸 수 없어요" : "[좌클릭] 쏘기   [Q] 던지기";
+                    }
+                }
+                var nearI = Interactable.Nearest(transform.position, stats != null ? stats.size : 1f);
+                if (nearI != null) return nearI.Prompt;
+                if (MerchantShip.I != null && MerchantShip.I.CanShop(transform.position)) return "[E] 상점";
+                return "";
+            }
+        }
+    }
+}

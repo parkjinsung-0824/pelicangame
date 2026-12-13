@@ -1,0 +1,59 @@
+using UnityEngine;
+
+namespace Pelican
+{
+    /// 간단한 효과 (폭발 구, 노래 음표)
+    public class QuestFx : MonoBehaviour
+    {
+        float t, life, size;
+        Vector3 vel;
+        bool grow, spout, gravity;
+        float rad; Vector3 baseP;
+
+        /// 물기둥: 수면에서 솟았다가 가라앉음 + 물방울
+        public static void Spout(Vector3 p, float height, float radius)
+        {
+            p.y = Sea.Level;
+            var col = new Color(0.85f, 0.95f, 1f);
+            var g = Placeholder.Part(PrimitiveType.Cylinder, null, p, new Vector3(radius * 2f, 0.01f, radius * 2f), col);
+            g.name = "물기둥";
+            var f = g.AddComponent<QuestFx>(); f.life = 1.1f; f.size = height; f.spout = true; f.rad = radius; f.baseP = p;
+            for (int i = 0; i < 12; i++)
+            {
+                var d = Placeholder.Part(PrimitiveType.Sphere, null, p, Vector3.one * Random.Range(0.15f, 0.35f) * radius, col);
+                d.name = "물방울";
+                var q = d.AddComponent<QuestFx>(); q.life = 1.3f; q.gravity = true;
+                q.vel = new Vector3(Random.Range(-1f, 1f) * radius * 2.5f, Random.Range(5f, 9f) * Mathf.Sqrt(height / 5f), Random.Range(-1f, 1f) * radius * 2.5f);
+            }
+        }
+
+        public static void Boom(Vector3 p, float size)
+        {
+            var g = Placeholder.Part(PrimitiveType.Sphere, null, p, Vector3.one * 0.2f, new Color(1f, 0.55f, 0.15f));
+            g.name = "폭발 (임시)";
+            var f = g.AddComponent<QuestFx>(); f.life = 0.45f; f.size = size; f.grow = true;
+        }
+
+        public static void Note(Vector3 p)
+        {
+            var g = Placeholder.Part(PrimitiveType.Sphere, null, p, Vector3.one * 0.18f, new Color(0.75f, 0.4f, 1f));
+            g.name = "음표 (임시)";
+            var f = g.AddComponent<QuestFx>(); f.life = 1.2f; f.vel = new Vector3(Random.Range(-0.6f, 0.6f), 1.5f, Random.Range(-0.6f, 0.6f));
+        }
+
+        void Update()
+        {
+            t += Time.deltaTime;
+            if (spout)
+            {
+                float k = Mathf.Sin(Mathf.PI * Mathf.Clamp01(t / life));
+                float h = Mathf.Max(0.01f, size * k), r = rad * (1f - 0.4f * t / life);
+                transform.localScale = new Vector3(r * 2f, h * 0.5f, r * 2f);
+                transform.position = baseP + Vector3.up * (h * 0.5f);
+            }
+            else if (grow) transform.localScale = Vector3.one * Mathf.Lerp(0.2f, size, t / life);
+            else { transform.position += vel * Time.deltaTime; if (gravity) vel.y -= 16f * Time.deltaTime; }
+            if (t >= life) Destroy(gameObject);
+        }
+    }
+}

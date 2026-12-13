@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8e8d1e38a45ed40429045973a7e66f45, type: 3}
+  m_Name: "11_\uD3ED\uD0C4"
+  m_EditorClassIdentifier: Assembly-CSharp::Pelican.ShopItemData
+  displayName: Bomb
+  description: Throw it. Boom.
+  kind: 14
+  priceRareUnits: 5
+  fixedPrice: 2000
+  limitPerVisit: 3
+  alwaysListed: 0
+  listChance: 0.8
+  boatSpeed: 15
+  boatStyle: 0
+  seats: 1
+  seatPositions: []
+  draft: 0.15
+  modelScale: {x: 1, y: 1, z: 1}
+  ammoFor: 5
+  prefab: {fileID: 755942404661975056, guid: 18d035c591c2cd948a4c8e3121916f33, type: 3}
+  icon: {fileID: 2321959867591794006, guid: 0ae4328a1b42ef14281dbcf57c973816, type: 3}

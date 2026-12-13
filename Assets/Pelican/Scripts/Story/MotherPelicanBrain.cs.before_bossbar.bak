@@ -1,0 +1,44 @@
+using UnityEngine;
+
+namespace Pelican
+{
+    /// 어미 펠리컨: 섬 꼭대기에 가만히. 펠리컨 게임이 시작되면 쫓아와서 물기 (패턴은 나중에 추가)
+    public class MotherPelicanBrain : QuestBrain
+    {
+        public Vector3 home, center;
+        public bool fighting;
+
+        public void StartFight()
+        {
+            fighting = true;
+            var p = Player;
+            float s = p != null ? p.size : 1f;
+            StoryManager.I.ScaleMother(C, s);
+            float hp = Mathf.Max(300f, (p != null ? p.ShakeDps : 20f) * StoryManager.I.motherHpShakeSeconds);
+            C.maxHp = hp; C.hp = hp;
+        }
+
+        public override void Tick(float dt)
+        {
+            var p = Player;
+            if (p == null) return;
+            if (!fighting)
+            {
+                if (Flat(home, transform.position) > 0.5f) C.Walk(home, 2f, dt);
+                else C.FaceTo(p.transform.position, dt);
+                return;
+            }
+            float reach = 1.2f * Mathf.Max(1f, p.size);
+            float d = Flat(p.transform.position, transform.position);
+            if (d > reach * 0.8f) C.Walk(KeepOnIsland(p.transform.position, center), StoryManager.I.motherSpeed * Mathf.Sqrt(Mathf.Max(1f, p.size)), dt);
+            else C.FaceTo(p.transform.position, dt);
+            TryAttackPlayer(reach, StoryManager.I.motherBitePct, 1.5f, dt);
+        }
+
+        public override void OnKilled()
+        {
+            var npc = GetComponent<QuestNPC>(); if (npc != null) npc.enabled = false;
+            StoryManager.I.OnMotherKilled(transform.position);
+        }
+    }
+}

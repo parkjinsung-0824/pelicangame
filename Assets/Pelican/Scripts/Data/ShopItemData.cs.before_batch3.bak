@@ -1,0 +1,19 @@
+using UnityEngine;
+
+namespace Pelican
+{
+    [CreateAssetMenu(menuName = "Pelican/Shop Item", fileName = "ShopItem")]
+    public class ShopItemData : ScriptableObject
+    {
+        public string displayName;
+        public ItemKind kind;
+        [Tooltip("섬 1단계 기준 가격 (희귀 물고기 몇 마리 값)")] public float priceRareUnits = 10f;
+        [Tooltip("배 한 번 방문당 구매 제한")] public int limitPerVisit = 1;
+        [Tooltip("항상 진열")] public bool alwaysListed;
+        [Range(0, 1)] public float listChance = 1f;
+
+        [Header("교체용 에셋 (비워두면 임시 모델)")]
+        public GameObject prefab;
+        public Sprite icon;
+    }
+}

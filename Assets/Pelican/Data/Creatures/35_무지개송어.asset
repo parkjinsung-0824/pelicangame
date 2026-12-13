@@ -1,0 +1,25 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e78d7e39f4f10d544a301b7fa1354239, type: 3}
+  m_Name: "35_\uBB34\uC9C0\uAC1C\uC1A1\uC5B4"
+  m_EditorClassIdentifier: Assembly-CSharp::Pelican.CreatureData
+  displayName: "\uBB34\uC9C0\uAC1C\uC1A1\uC5B4"
+  grade: 2
+  habitat: 0
+  rig: 0
+  sizeClass: 1
+  visualLength: 0.9
+  aggressive: 0
+  hitsToKillAt1x: 0
+  isThief: 0
+  prefab: {fileID: 0}
+  icon: {fileID: 0}

@@ -1,0 +1,43 @@
+﻿using UnityEngine;
+
+namespace Pelican
+{
+    public enum Grade { Common, Uncommon, Rare, Epic, Legendary, Mythic }
+    public enum Habitat { Water, Land, Sky }
+    public enum RigGroup { StandardFish, Flat, Eel, Whale, Cephalopod, Crustacean, Quadruped, Turtle, Frog, Bird }
+    public enum SizeClass { S, M, L }
+    public enum SizeTier { Normal, Purple, Gold, Neon }
+    public enum ItemKind { Corpse, Coin, Medkit, Bandage, Canned, Pistol, Shotgun, Sniper, IslandUpgrade, Bait, Steroid, Worm, Map, Boat, Bomb, Treasure, Harpoon, Prince }
+
+    public static class Names
+    {
+        public static readonly string[] GradeNames = { "일반", "희귀", "레어", "에픽", "전설", "신화" };
+        public static readonly string[] TierNames = { "", "보라", "황금", "네온 하늘색" };
+
+        public static Color GradeColor(Grade g)
+        {
+            switch (g)
+            {
+                case Grade.Common: return new Color(0.55f, 0.62f, 0.66f);
+                case Grade.Uncommon: return new Color(0.23f, 0.65f, 0.36f);
+                case Grade.Rare: return new Color(0.24f, 0.49f, 0.69f);
+                case Grade.Epic: return new Color(0.56f, 0.36f, 0.85f);
+                case Grade.Legendary: return new Color(0.95f, 0.62f, 0.22f);
+                default: return new Color(0.9f, 0.28f, 0.3f);
+            }
+        }
+
+        public static Color TierColor(SizeTier t)
+        {
+            switch (t)
+            {
+                case SizeTier.Purple: return new Color(0.61f, 0.36f, 0.9f);
+                case SizeTier.Gold: return new Color(1f, 0.72f, 0.01f);
+                case SizeTier.Neon: return new Color(0.3f, 0.79f, 0.94f);
+                default: return Color.clear;
+            }
+        }
+
+        public static bool IsGun(ItemKind k) { return k == ItemKind.Pistol || k == ItemKind.Shotgun || k == ItemKind.Sniper; }
+    }
+}

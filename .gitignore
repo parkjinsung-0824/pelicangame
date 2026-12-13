@@ -1,0 +1,55 @@
+# ---- 유니티가 다시 만드는 것 (안 올림) ----
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+
+# 코드 편집기가 만드는 파일
+.vs/
+.vscode/
+.idea/
+*.csproj
+*.sln
+*.slnx
+*.suo
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+
+# 유니티 크래시·빌드 찌꺼기
+sysinfo.txt
+crashlytics-build.properties
+*.apk
+*.aab
+*.unitypackage.meta.tmp
+
+# ---- 작업하다 남은 백업·중간 파일 (안 올림) ----
+/Backup_Pelican/
+/Backup_UI/
+/_creature_bins/
+/_creature_out/
+/_creature_raw/
+/*.bin
+/creature_import_list.txt
+/Island_spike_preview.png
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 블렌더 자동 백업 파일
+*.blend1

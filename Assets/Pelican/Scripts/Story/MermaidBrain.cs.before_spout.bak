@@ -1,0 +1,276 @@
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace Pelican
+{
+    /// 인어: 평소엔 바위에 앉아 있음. 거절하면 높이 뛰어 바다로 다이빙 → 보스전 시작.
+    /// 보스전: 물에서 펠리컨 주변을 빙빙 헤엄치다가 ① 몸통박치기(펠리컨을 향해 뛰어올라 덮침) ② 노래(노래 중에 움직이면 데미지)
+    /// 박치기하다 땅에 떨어지면 파닥이며 물로 돌아감 (그때가 물 기회)
+    public class MermaidBrain : QuestBrain
+    {
+        public Vector3 home;
+        public bool fighting;
+        public bool singing;
+
+        enum St { Idle, Intro, Swim, Windup, Slam, Land, Return }
+        St st = St.Idle;
+        float phaseT, noteT, slamT, stT, landT, lastTick = -1f, orbitAng, orbitDir = 1f;
+        Vector3 leapFrom, leapTo, prevPos; float leapDur, leapH, leapS; bool slamHit;
+        Transform vis;
+        NPCIdle idle;
+
+        void Start() { vis = transform.Find("Visual"); }
+
+        /// 다이빙이 끝난 뒤부터 보스전 (화면 위 체력바)
+        public override bool BossFighting { get { return fighting && st != St.Intro; } }
+
+        // 바위에 앉아 있는 동안은 밀려도 그 자리 그대로 (모든 이동이 끝난 뒤 제자리로 되돌림)
+        Vector3 sitPos; bool hasSitPos;
+        void LateUpdate()
+        {
+            if (idle == null) idle = GetComponentInChildren<NPCIdle>();
+            bool sitting = !fighting && C != null && !C.dead && !C.grabbed && idle != null && idle.Sitting;
+            if (!sitting) { hasSitPos = false; return; }
+            if (!hasSitPos) { sitPos = transform.position; hasSitPos = true; }
+            transform.position = sitPos;
+        }
+
+        static bool Deep(Vector3 q, float depth) { var s = Spawner.I; return s == null || s.GroundY(q) < Sea.Level - depth; }
+
+        /// p 에서 섬 바깥쪽으로 가장 가까운 물 (깊이 depth 이상), 거기서 extra 만큼 더 바깥
+        Vector3 WaterNear(Vector3 p, float depth, float extra)
+        {
+            Vector3 dir = p - home; dir.y = 0f;
+            dir = dir.sqrMagnitude < 0.01f ? transform.forward : dir.normalized;
+            Vector3 q = p;
+            for (int i = 0; i < 80 && !Deep(q, depth); i++) q += dir * 1.5f;
+            q += dir * extra; q.y = Sea.Level;
+            return q;
+        }
+
+        void BeginLeap(Vector3 from, Vector3 to, float height, float dur)
+        {
+            leapFrom = from; leapTo = to; leapH = height; leapDur = Mathf.Max(0.3f, dur); leapS = 0f; prevPos = from;
+        }
+
+        /// 포물선으로 뜀 (머리가 가는 방향을 향함). 끝나면 true
+        bool LeapStep(float dt)
+        {
+            leapS += dt / leapDur;
+            float s = Mathf.Clamp01(leapS);
+            Vector3 pos = Vector3.Lerp(leapFrom, leapTo, s);
+            pos.y += 4f * leapH * s * (1f - s);
+            Vector3 v = pos - prevPos; prevPos = pos;
+            transform.position = pos;
+            if (v.sqrMagnitude > 1e-6f)
+            {
+                Vector3 f = leapTo - leapFrom; f.y = 0f; if (f.sqrMagnitude < 0.01f) f = transform.forward;
+                // 머리(모델 위쪽)가 진행 방향, 배가 아래
+                Quaternion want = Quaternion.LookRotation(v.normalized, Vector3.Cross(Vector3.Cross(v, Vector3.up), v).sqrMagnitude > 1e-8f ? Vector3.up : f.normalized) * Quaternion.Euler(90f, 0f, 0f);
+                transform.rotation = Quaternion.Slerp(transform.rotation, want, 14f * dt);
+            }
+            return leapS >= 1f;
+        }
+
+        public void StartFight()
+        {
+            fighting = true; singing = false;
+            var p = Player;
+            float hp = Mathf.Max(200f, (p != null ? p.ShakeDps : 20f) * StoryManager.I.mermaidHpShakeSeconds);
+            C.maxHp = hp; C.hp = hp;
+            C.brainOwnsHeight = true; // 높이는 여기서 직접 맞춤 (물속·공중)
+            // 높이 뛰어서 바다로 다이빙 (카메라가 따라감) → 끝나면 보스전
+            Vector3 here = transform.position;
+            Vector3 w = WaterNear(here, 1.2f, 4f);
+            Vector3 to = new Vector3(w.x, Sea.Level - 0.8f, w.z);
+            float dist = Flat(here, to);
+            BeginLeap(here, to, StoryManager.I.mermaidDiveHeight, Mathf.Clamp(dist / 8f, 1.8f, 3.5f));
+            st = St.Intro; lastTick = Time.time;
+            ThirdPersonCamera.Follow(transform, leapDur + 0.9f);
+            phaseT = StoryManager.I.mermaidFleeTime;
+            slamT = NextSlam();
+        }
+
+        float NextSlam() { var e = StoryManager.I.mermaidSlamEvery; return Random.Range(Mathf.Min(e.x, e.y), Mathf.Max(e.x, e.y)); }
+
+        void EnterSwim()
+        {
+            st = St.Swim;
+            var p = Player;
+            Vector3 d = transform.position - (p != null ? p.transform.position : home);
+            orbitAng = Mathf.Atan2(d.z, d.x);
+            slamT = Mathf.Max(slamT, 1.5f);
+        }
+
+        void StopSong()
+        {
+            singing = false;
+            if (vis != null) vis.localScale = Vector3.one;
+        }
+
+        /// 물렸다 놓였을 때 등: 지금 있는 곳에 맞춰 다시 시작 (예전 뜀을 이어서 날아가지 않게)
+        void Resync()
+        {
+            C.StopFlop();
+            if (Deep(transform.position, 0.5f)) EnterSwim();
+            else { st = St.Land; landT = 0f; StopSong(); }
+        }
+
+        public override void Tick(float dt)
+        {
+            var p = Player;
+            if (!fighting)
+            {
+                if (idle == null) idle = GetComponentInChildren<NPCIdle>();
+                bool sitting = idle != null && idle.Sitting; // 바위에 앉아 있으면 그 방향 그대로 (바위와 꼬리가 안 어긋나게)
+                if (p != null && !sitting) C.FaceTo(p.transform.position, dt);
+                return;
+            }
+            if (Time.time - lastTick > 0.25f && st != St.Intro) Resync();
+            lastTick = Time.time;
+            var SM = StoryManager.I;
+
+            if (st == St.Intro || st == St.Return)
+            {
+                if (LeapStep(dt))
+                {
+                    if (st == St.Intro) GM.Toast("인어가 바다로 뛰어들었다!");
+                    EnterSwim();
+                }
+                return;
+            }
+            if (st == St.Slam)
+            {
+                if (!slamHit && p != null)
+                {
+                    float d = Vector3.Distance(transform.position, p.transform.position + Vector3.up * (0.5f * p.size));
+                    if (d < 1.5f + 0.5f * p.size) { slamHit = true; p.TakeDamage(p.MaxHp * SM.mermaidSlamPct); }
+                }
+                if (LeapStep(dt))
+                {
+                    if (Deep(transform.position, 0.3f)) EnterSwim();
+                    else { st = St.Land; landT = 0f; C.StopFlop(); }
+                }
+                return;
+            }
+            if (st == St.Land)
+            {
+                // 땅에 떨어짐: 생선처럼 파닥이며 물로 돌아감
+                landT += dt;
+                Vector3 w = WaterNear(transform.position, 1.0f, 3f);
+                if (Deep(transform.position, 0.7f)) { C.StopFlop(); EnterSwim(); return; }
+                if (landT > 8f)
+                {
+                    // 바위에 막혀 너무 오래 못 돌아가면 크게 뛰어서 물로
+                    C.StopFlop();
+                    BeginLeap(transform.position, new Vector3(w.x, Sea.Level - 0.8f, w.z), 3f, Mathf.Clamp(Flat(transform.position, w) / 8f, 1.0f, 2.5f));
+                    st = St.Return; return;
+                }
+                C.FlopToward(dt, w);
+                return;
+            }
+
+            // ---- 물속 (헤엄 / 박치기 준비 / 노래) ----
+            phaseT -= dt;
+            Vector3 pos = transform.position;
+            if (singing)
+            {
+                // 물 위로 상체를 내밀고 노래
+                pos.y = Mathf.MoveTowards(pos.y, Sea.Level - 0.9f, 3f * dt);
+                transform.position = pos;
+                Vector3 look = (p != null ? p.transform.position : home) - pos; look.y = 0f;
+                if (look.sqrMagnitude > 0.01f) transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(look), 6f * dt);
+                noteT -= dt;
+                if (noteT <= 0f) { noteT = 0.25f; QuestFx.Note(pos + Vector3.up * 2f); }
+                if (vis != null) vis.localScale = Vector3.one * (1f + Mathf.Sin(Time.time * 12f) * 0.04f);
+                PunishActions(dt);
+                if (phaseT <= 0f)
+                {
+                    StopSong(); phaseT = SM.mermaidFleeTime; slamT = Random.Range(1.5f, 3f);
+                    GM.Toast("노래가 멈췄다!");
+                }
+                return;
+            }
+            if (phaseT <= 0f && st == St.Swim)
+            {
+                singing = true; phaseT = SM.mermaidSongTime; noteT = 0f;
+                GM.Toast("인어가 노래를 부른다! 움직이지 마!");
+                return;
+            }
+            if (st == St.Windup)
+            {
+                // 박치기 직전: 펠리컨 쪽으로 몸을 돌리고 살짝 가라앉음
+                stT -= dt;
+                pos.y = Mathf.MoveTowards(pos.y, Sea.Level - 0.9f, 3f * dt);
+                transform.position = pos;
+                if (p != null)
+                {
+                    Vector3 a = p.transform.position - pos; a.y = 0f;
+                    if (a.sqrMagnitude > 0.01f) transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(a) * Quaternion.Euler(90f, 0f, 0f), 10f * dt);
+                }
+                if (stT <= 0f)
+                {
+                    if (p == null) { st = St.Swim; return; }
+                    Vector3 tgt = p.transform.position;
+                    bool land = !Deep(tgt, 0.3f);
+                    Vector3 to = land ? new Vector3(tgt.x, tgt.y + 0.5f, tgt.z) : new Vector3(tgt.x, Sea.Level - 0.6f, tgt.z);
+                    float dist = Flat(pos, to);
+                    BeginLeap(pos, to, 2.2f + dist * 0.12f, Mathf.Clamp(dist / 11f, 0.8f, 1.8f));
+                    slamHit = false; st = St.Slam;
+                }
+                return;
+            }
+            // 헤엄: 펠리컨 주변을 빙빙
+            slamT -= dt;
+            float spd = SM.mermaidSwimSpeed;
+            float R = 8f * Mathf.Max(1f, Mathf.Sqrt(p != null ? p.size : 1f));
+            Vector3 c = p != null ? p.transform.position : home;
+            orbitAng += orbitDir * spd / R * dt;
+            Vector3 goal = c + new Vector3(Mathf.Cos(orbitAng), 0f, Mathf.Sin(orbitAng)) * R;
+            if (!Deep(goal, 0.8f)) goal = WaterNear(goal, 0.8f, 1f);
+            Vector3 dv = goal - pos; dv.y = 0f;
+            Vector3 step = Vector3.ClampMagnitude(dv, spd * dt);
+            if (!Deep(pos + step, 0.5f))
+            {
+                // 섬에 막힘 → 섬 바깥쪽으로 돌아감
+                Vector3 o = pos - home; o.y = 0f;
+                step = (o.sqrMagnitude < 0.01f ? transform.forward : o.normalized) * spd * dt;
+            }
+            pos += step;
+            pos.y = Mathf.MoveTowards(pos.y, Sea.Level - 0.3f, (pos.y > Sea.Level ? 14f : 3f) * dt); // 공중에서 물로 들어올 땐 빨리 떨어짐
+            transform.position = pos;
+            if (step.sqrMagnitude > 1e-8f) transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(step.normalized) * Quaternion.Euler(90f, 0f, 0f), 6f * dt);
+            if (slamT <= 0f)
+            {
+                slamT = NextSlam();
+                if (p != null && Flat(p.transform.position, pos) < 35f) { st = St.Windup; stT = 0.45f; }
+            }
+        }
+
+        /// 노래 중: 이동·점프·공격·먹기 등을 하면 데미지 (마우스로 화면 돌리기는 괜찮음)
+        void PunishActions(float dt)
+        {
+            var p = Player;
+            if (p == null || GM.inputBlocked) return;
+            if (Flat(p.transform.position, transform.position) > StoryManager.I.mermaidSongRange) return;
+            var k = Keyboard.current; var m = Mouse.current;
+            if (k == null || m == null) return;
+            bool holdMove = k.wKey.isPressed || k.aKey.isPressed || k.sKey.isPressed || k.dKey.isPressed || k.spaceKey.isPressed || m.leftButton.isPressed;
+            bool tap = k.eKey.wasPressedThisFrame || k.qKey.wasPressedThisFrame || k.gKey.wasPressedThisFrame
+                       || k.digit1Key.wasPressedThisFrame || k.digit2Key.wasPressedThisFrame || k.digit3Key.wasPressedThisFrame
+                       || k.digit4Key.wasPressedThisFrame || k.digit5Key.wasPressedThisFrame;
+            float dmg = 0f;
+            if (holdMove) dmg += p.MaxHp * StoryManager.I.songDamagePerSecPct * dt;
+            if (tap) dmg += p.MaxHp * StoryManager.I.songDamageTapPct;
+            if (dmg > 0f) p.TakeDamage(dmg);
+        }
+
+        public override void OnKilled()
+        {
+            StopSong();
+            C.brainOwnsHeight = false;
+            var npc = GetComponent<QuestNPC>(); if (npc != null) npc.enabled = false;
+            StoryManager.I.OnMermaidKilled(transform.position);
+        }
+    }
+}

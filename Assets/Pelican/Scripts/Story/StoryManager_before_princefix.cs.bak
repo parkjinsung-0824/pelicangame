@@ -1,0 +1,755 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Pelican
+{
+    /// 섬 스토리 진행 (1 NPC섬 → 2 인어섬 → 3 해적섬 → 4 고래섬 → 5 펠리컨 섬)
+    /// 앞 섬 이야기를 끝내기 전엔 다음 섬에 NPC·보스가 없음. 그 섬 지도를 펼치면 그때 나타남
+    public class StoryManager : MonoBehaviour
+    {
+        public static StoryManager I { get; private set; }
+        public const int PrinceMap = 100;
+
+        [Header("에셋 연결")]
+        public GameObject pelicanModel;
+        public ShopItemData baitItem;
+        public ShopItemData mapItem;
+        public CreatureData whaleData;
+
+        [Header("위치")]
+        [Tooltip("왕자가 있는 섬 (인어섬에서 먼 작은 섬)")] public Vector3 princeIsland = new Vector3(-713f, 3f, -27f);
+
+        [Header("인어")]
+        public float mermaidSpeed = 3f;
+        [Tooltip("도망 다니는 시간 (초) → 그 다음 노래")] public float mermaidFleeTime = 7f;
+        [Tooltip("노래 시간 (초)")] public float mermaidSongTime = 5f;
+        [Tooltip("노래가 들리는 거리 (m)")] public float mermaidSongRange = 60f;
+        [Tooltip("노래 중 이동·점프·물기를 하고 있으면 초당 데미지 (최대 체력 비율)")] public float songDamagePerSecPct = 0.15f;
+        [Tooltip("노래 중 먹기·던지기·인벤토리 등을 한 번 누를 때 데미지 (최대 체력 비율)")] public float songDamageTapPct = 0.08f;
+        [Tooltip("인어 체력 = 펠리컨 흔들기 몇 초 분량")] public float mermaidHpShakeSeconds = 12f;
+        public float princeSpeed = 4.5f;
+
+        [Header("해적")]
+        public int crewCount = 4;
+        public float crewSpeed = 3.5f;
+        [Tooltip("선원 한 대 데미지 (최대 체력 비율)")] public float crewHitPct = 0.06f;
+        public float crewHpShakeSeconds = 5f;
+
+        [Header("고래섬")]
+        public int whaleCount = 3;
+        [Tooltip("작살 재사용 시간 (초)")] public float harpoonCooldown = 10f;
+
+        [Header("펠리컨 섬")]
+        public int babyCount = 10;
+        public float babySpeed = 4f;
+        public float babyAggroRange = 12f;
+        [Tooltip("작은 펠리컨 쪼기 데미지 (최대 체력 비율)")] public float babyPeckPct = 0.03f;
+        [Tooltip("어미에게 이 거리(m) 안으로 데려오면 인정")] public float deliverRange = 6f;
+        public float motherSpeed = 4f;
+        [Tooltip("어미 물기 데미지 (최대 체력 비율)")] public float motherBitePct = 0.1f;
+        public float motherHpShakeSeconds = 15f;
+
+        [Header("진행 상태")]
+        public bool[] mapGiven = new bool[5];
+        public bool[] cleared = new bool[5];
+        public bool[] spawned = new bool[5];
+        public enum MermaidRoute { None, Accepted, Refused, Done }
+        public MermaidRoute mermaidRoute;
+        public bool princeSpawned;
+        public bool pirateFight;
+        public int crewAlive;
+        public int whaleStage, whalesAlive;
+        public int babiesDelivered;
+        public bool motherFight;
+        [Tooltip("섬별로 미끼를 준 적 있는지")] public bool[] baitGiven = new bool[5];
+        [Tooltip("섬별로 받은 미끼를 연못에 넣었는지 (넣었으면 다시 안 줌)")] public bool[] baitUsed = new bool[5];
+
+        [Header("1번 섬 퀘스트")]
+        [Tooltip("안내인에게 가져다줘야 하는 돈")] public int guideMoney = 10000;
+
+        GameManager GM { get { return GameManager.I; } }
+        readonly List<CrewBrain> crew = new List<CrewBrain>();
+        Creature mermaid, mother;
+        CreatureData babyData;
+        ShopItemData harpoonItem;
+        Vector3 visLocalPos, visLocalScale = Vector3.one; Quaternion visLocalRot = Quaternion.identity;
+
+        void Awake() { I = this; }
+
+        void Start()
+        {
+            // 펠리컨 모델이 플레이어에 붙어 있는 방식 그대로 (방향·크기)
+            var pl = GM != null ? GM.player : FindFirstObjectByType<PelicanStats>();
+            if (pl != null)
+                foreach (Transform t in pl.transform)
+                    if (t.name.Contains("Pelican_Rigged")) { visLocalPos = t.localPosition; visLocalRot = t.localRotation; visLocalScale = t.localScale; }
+            harpoonItem = ScriptableObject.CreateInstance<ShopItemData>();
+            harpoonItem.displayName = "고래용 작살"; harpoonItem.kind = ItemKind.Harpoon;
+            // 상인 첫 지도는 이제 이 진행 상태로 판단
+            if (GM != null && GM.firstMapBought) mapGiven[0] = true;
+        }
+
+        // ================= 지도 =================
+        /// 상인이 지금 팔 지도 (앞 섬을 끝낸 다음 섬). 없으면 -1
+        public int NextMapForSale()
+        {
+            int[] sale = { 0, 1, 2, 3, 4 };
+            foreach (int i in sale) if (!mapGiven[i] && (i == 0 || cleared[i - 1])) return i;
+            return -1;
+        }
+
+        public WorldItem SpawnMap(int index, Vector3 pos)
+        {
+            if (index >= 0 && index < mapGiven.Length) mapGiven[index] = true;
+            if (index == 0 && GM != null) GM.firstMapBought = true;
+            var w = GM.SpawnShopItem(mapItem, pos);
+            w.mapIndex = index;
+            return w;
+        }
+
+        public static string MapName(int index)
+        {
+            if (index == PrinceMap) return "지도 (왕자가 있는 섬)";
+            var q = QuestIsland.Get(index);
+            return "지도 (" + (index + 1) + "번 섬" + (q != null ? " · " + q.displayName : "") + ")";
+        }
+
+        /// 지도를 펼쳤을 때: 앞 섬을 끝냈으면 그 섬 NPC·보스 등장
+        public void OnMapUsed(int index)
+        {
+            if (index == PrinceMap)
+            {
+                GM.hasNavPoint = true; GM.navPoint = princeIsland; GM.navLabel = "왕자가 있는 섬";
+                if (!princeSpawned) SpawnPrince();
+                return;
+            }
+            if (index < 0 || index >= spawned.Length || spawned[index]) return;
+            if (index > 0 && !cleared[index - 1]) { GM.Toast("아직 이 섬엔 아무도 없는 것 같다... (앞 섬 이야기를 먼저 끝내야 해요)"); return; }
+            spawned[index] = true;
+            switch (index)
+            {
+                case 0: SpawnGuide(0); break;
+                case 1: SpawnMermaid(); break;
+                case 2: SpawnPirates(); break;
+                case 3: SpawnGuide(3); break;
+                case 4: SpawnPelicans(); break;
+            }
+        }
+
+        void Clear(int i)
+        {
+            if (cleared[i]) return;
+            cleared[i] = true;
+            var q = QuestIsland.Get(i);
+            if (q != null) q.cleared = true;
+            if (GM.navTarget == i) GM.navTarget = -1;
+            if (i == 1) GM.hasNavPoint = false;
+            GM.Toast((i + 1) + "번 섬 이야기 완료!" + (i < 4 ? " 상인에게 다음 섬 지도를 살 수 있어요" : ""));
+        }
+
+        /// 선물(미끼·지도·작살)이 나오는 자리: NPC 몸 안이 아니라 NPC 앞 펠리컨 쪽으로 (크게 키운 NPC 몸에 끼어 안 보이던 문제)
+        Vector3 GiftPoint(Vector3 at)
+        {
+            var pl = GM != null ? GM.player : null;
+            Vector3 dir = pl != null ? pl.transform.position - at : Vector3.forward; dir.y = 0f;
+            if (dir.sqrMagnitude < 0.01f) dir = Vector3.forward;
+            dir.Normalize();
+            float r = 1f;
+            foreach (var c in Physics.OverlapSphere(at + Vector3.up * 0.5f, 0.3f))
+            {
+                var cc = c as CapsuleCollider;
+                if (cc != null && c.GetComponent<QuestNPC>() != null) r = Mathf.Max(r, cc.radius * Mathf.Max(c.transform.lossyScale.x, c.transform.lossyScale.z) + 0.8f);
+            }
+            return at + dir * r + Vector3.up * 1.2f;
+        }
+
+        void GiveBait(Vector3 pos, int island)
+        {
+            if (baitItem == null) return;
+            var w = GM.SpawnShopItem(baitItem, GiftPoint(pos));
+            if (w != null) w.baitIsland = island;
+            if (w != null && w.rb != null) w.rb.linearVelocity = Vector3.up * 3f;
+            if (island >= 0 && island < baitGiven.Length) baitGiven[island] = true;
+            GM.Toast("섬 업그레이드 미끼를 받았다!");
+        }
+
+        /// 미끼를 연못에 넣었을 때 (그 섬 미끼는 더 이상 다시 안 줌)
+        public void OnBaitUsed(int island)
+        {
+            if (island >= 0 && island < baitUsed.Length) baitUsed[island] = true;
+        }
+
+        /// 그 섬에서 받은 미끼가 아직 어딘가 있는지 (물고 있음 · 인벤토리 · 바닥)
+        bool BaitExists(int island)
+        {
+            var pl = GM.player;
+            var inter = pl != null ? pl.GetComponent<PelicanInteractor>() : null;
+            var inv = pl != null ? pl.GetComponent<PelicanInventory>() : null;
+            if (inter != null && inter.heldItem != null && inter.heldItem.kind == ItemKind.Bait && inter.heldItem.baitIsland == island) return true;
+            if (inv != null) foreach (var s in inv.slots) if (s != null && s.kind == ItemKind.Bait && s.baitIsland == island) return true;
+            foreach (var w in WorldItem.All) if (w != null && w.kind == ItemKind.Bait && w.baitIsland == island) return true;
+            return false;
+        }
+
+        /// 미끼를 잃어버렸으면 다시 줌 (연못에 넣은 적 없을 때만). 줬으면 true
+        bool RegiveBait(int island, string who, Vector3 at)
+        {
+            if (island < 0 || island >= baitGiven.Length) return false;
+            if (!cleared[island] || !baitGiven[island] || baitUsed[island] || BaitExists(island)) return false;
+            SayThen(who, () => GiveBait(at, island), "미끼를 잃어버렸어? 하나 더 줄게.");
+            return true;
+        }
+
+        void GiveMapItem(int index, Vector3 pos)
+        {
+            var w = SpawnMap(index, GiftPoint(pos));
+            if (w != null && w.rb != null) w.rb.linearVelocity = Vector3.up * 3f;
+            GM.Toast(MapName(index) + "를 받았다!");
+        }
+
+        static void Say(string who, params string[] lines) { if (DialogUI.I != null) DialogUI.I.Say(who, lines); }
+        static void SayThen(string who, System.Action then, params string[] lines) { if (DialogUI.I != null) DialogUI.I.Say(who, lines, then); }
+
+        // ================= 섬 위치 =================
+        static Vector3 IslandCenter(int i) { var q = QuestIsland.Get(i); return q != null ? q.transform.position : Vector3.zero; }
+        static float IslandRadius(int i) { var q = QuestIsland.Get(i); return q != null ? q.radius : 20f; }
+
+        /// 섬 위 땅 (rMin~rMax 거리)
+        static Vector3 LandPoint(Vector3 center, float rMin, float rMax, float angleDeg = -1f)
+        {
+            var s = Spawner.I;
+            for (int i = 0; i < 80; i++)
+            {
+                float a = (angleDeg >= 0f && i < 30 ? angleDeg + Random.Range(-25f, 25f) : Random.Range(0f, 360f)) * Mathf.Deg2Rad;
+                float r = Random.Range(rMin, rMax);
+                Vector3 p = center + new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * r;
+                float g = s != null ? s.GroundY(p) : center.y;
+                if (g < Sea.Level + 0.4f) continue;
+                p.y = g;
+                if (s != null && i < 60 && s.SpawnBlocked(p)) continue;
+                return p + Vector3.up * 0.1f;
+            }
+            float gc = s != null ? s.GroundY(center) : center.y;
+            return new Vector3(center.x, Mathf.Max(gc, Sea.Level) + 0.1f, center.z);
+        }
+
+        /// 섬 꼭대기
+        static Vector3 Summit(Vector3 center, float r)
+        {
+            var s = Spawner.I;
+            Vector3 best = center; float by = -999f;
+            for (int x = -12; x <= 12; x++)
+                for (int z = -12; z <= 12; z++)
+                {
+                    Vector3 p = center + new Vector3(x, 0f, z) * (r / 12f);
+                    float g = s != null ? s.GroundY(p) : center.y;
+                    if (g > by) { by = g; best = new Vector3(p.x, g, p.z); }
+                }
+            return best + Vector3.up * 0.1f;
+        }
+
+        /// 사람 NPC 모델 (Resources/NPC/이름). 없으면 임시 모양.
+        /// 모델은 "Visual" 빈 오브젝트 안에 넣음 → 다른 코드(인어 노래·파닥임 등)가 Visual 크기를 바꿔도 프리팹 크기는 그대로
+        public static GameObject ModelVisual(string res, System.Func<GameObject> fallback)
+        {
+            var m = Resources.Load<GameObject>("NPC/" + res);
+            if (m == null) return fallback != null ? fallback() : Root();
+            var v = Root();
+            var inst = Instantiate(m, v.transform); inst.name = "Model";
+            return v;
+        }
+
+        /// NPC 자리에 붙은 대화 카메라 자리 (없으면 null)
+        static Transform SpotCam(NPCSpot s)
+        {
+            if (s == null) return null;
+            var tc = s.GetComponentInChildren<TalkCameraSpot>();
+            return tc != null ? tc.transform : null;
+        }
+
+        // ================= 모양 (임시 모델 - 교체 예정) =================
+        static GameObject Root() { return new GameObject("Visual"); }
+
+        static GameObject Humanoid(Color body, Color head, Color hat, bool bigHat = false)
+        {
+            var v = Root(); var t = v.transform;
+            Placeholder.Part(PrimitiveType.Capsule, t, new Vector3(0f, 0.6f, 0f), new Vector3(0.55f, 0.6f, 0.45f), body);
+            Placeholder.Part(PrimitiveType.Sphere, t, new Vector3(0f, 1.45f, 0f), Vector3.one * 0.42f, head);
+            Placeholder.Part(PrimitiveType.Sphere, t, new Vector3(-0.09f, 1.5f, 0.18f), Vector3.one * 0.07f, Color.black);
+            Placeholder.Part(PrimitiveType.Sphere, t, new Vector3(0.09f, 1.5f, 0.18f), Vector3.one * 0.07f, Color.black);
+            if (bigHat)
+            {
+                Placeholder.Part(PrimitiveType.Cylinder, t, new Vector3(0f, 1.68f, 0f), new Vector3(0.75f, 0.03f, 0.75f), hat);
+                Placeholder.Part(PrimitiveType.Cylinder, t, new Vector3(0f, 1.8f, 0f), new Vector3(0.4f, 0.13f, 0.4f), hat);
+            }
+            else Placeholder.Part(PrimitiveType.Cylinder, t, new Vector3(0f, 1.7f, 0f), new Vector3(0.45f, 0.06f, 0.45f), hat);
+            return v;
+        }
+
+        static GameObject UglyMermaid()
+        {
+            var v = Root(); var t = v.transform;
+            var skin = new Color(0.45f, 0.55f, 0.42f);
+            Placeholder.Part(PrimitiveType.Capsule, t, new Vector3(0f, 0.95f, 0f), new Vector3(0.75f, 0.5f, 0.6f), skin);
+            Placeholder.Part(PrimitiveType.Sphere, t, new Vector3(0f, 1.65f, 0.05f), new Vector3(0.7f, 0.6f, 0.62f), new Color(0.5f, 0.45f, 0.5f));
+            Placeholder.Part(PrimitiveType.Sphere, t, new Vector3(-0.18f, 1.78f, 0.27f), Vector3.one * 0.22f, new Color(1f, 0.9f, 0.3f));
+            Placeholder.Part(PrimitiveType.Sphere, t, new Vector3(0.2f, 1.72f, 0.27f), Vector3.one * 0.16f, new Color(1f, 0.9f, 0.3f));
+            Placeholder.Part(PrimitiveType.Sphere, t, new Vector3(-0.18f, 1.78f, 0.37f), Vector3.one * 0.08f, Color.black);
+            Placeholder.Part(PrimitiveType.Sphere, t, new Vector3(0.2f, 1.72f, 0.34f), Vector3.one * 0.06f, Color.black);
+            Placeholder.Part(PrimitiveType.Cube, t, new Vector3(0f, 1.5f, 0.32f), new Vector3(0.36f, 0.08f, 0.05f), new Color(0.25f, 0.08f, 0.1f), new Vector3(0f, 0f, 8f));
+            for (int i = 0; i < 6; i++)
+                Placeholder.Part(PrimitiveType.Sphere, t, new Vector3(Random.Range(-0.3f, 0.3f), Random.Range(1.75f, 2f), Random.Range(-0.3f, 0.05f)), Vector3.one * Random.Range(0.18f, 0.3f), new Color(0.15f, 0.3f, 0.15f));
+            Placeholder.Part(PrimitiveType.Capsule, t, new Vector3(0f, 0.35f, -0.45f), new Vector3(0.45f, 0.6f, 0.4f), new Color(0.3f, 0.5f, 0.45f), new Vector3(70f, 0f, 0f));
+            Placeholder.Part(PrimitiveType.Cube, t, new Vector3(0f, 0.2f, -1.1f), new Vector3(0.9f, 0.06f, 0.45f), new Color(0.25f, 0.42f, 0.4f));
+            return v;
+        }
+
+        GameObject PelicanVisual(float scale)
+        {
+            if (pelicanModel == null)
+            {
+                var v0 = Root(); var t0 = v0.transform;
+                Placeholder.Part(PrimitiveType.Sphere, t0, new Vector3(0f, 0.4f, 0f), new Vector3(0.5f, 0.5f, 0.8f) * scale, Color.white);
+                Placeholder.Part(PrimitiveType.Cube, t0, new Vector3(0f, 0.55f * scale, 0.6f * scale), new Vector3(0.12f, 0.12f, 0.5f) * scale, new Color(1f, 0.7f, 0.2f));
+                return v0;
+            }
+            var v = Root();
+            var m = Instantiate(pelicanModel, v.transform);
+            m.transform.localPosition = visLocalPos * scale;
+            m.transform.localRotation = visLocalRot;
+            m.transform.localScale = visLocalScale * scale;
+            foreach (var mb in m.GetComponentsInChildren<MonoBehaviour>()) Destroy(mb);
+            foreach (var an in m.GetComponentsInChildren<Animator>()) Destroy(an);
+            return v;
+        }
+
+        /// 펠리컨(플레이어)이 죽은 자리에 남는 시체. 흐느적 쓰러진 모양 그대로 남고, 다른 시체처럼 먹을 수 있음
+        /// visual = PelicanRagdoll.BakeBodySnapshot(pos) 로 만든 그 순간의 몸 모양
+        public WorldItem SpawnPlayerCorpse(Vector3 pos, GameObject visual)
+        {
+            var data = ScriptableObject.CreateInstance<CreatureData>();
+            data.displayName = "펠리컨 (내 시체)"; data.habitat = Habitat.Land; data.grade = Grade.Rare; data.sizeClass = SizeClass.M; data.visualLength = 1f;
+            var c = SpawnNPC("펠리컨 (내 시체)", Habitat.Land, pos, 1f, visual, data);
+            c.transform.rotation = Quaternion.identity; // 쓰러진 자세 그대로
+            var col = c.GetComponent<BoxCollider>(); if (col != null) FitBox(c.gameObject, col);
+            c.MakeCorpse(false, true);
+            return c.GetComponent<WorldItem>();
+        }
+
+        // ================= NPC 만들기 =================
+        /// 싸우거나 잡을 수 있는 퀘스트 생물
+        public Creature SpawnNPC(string name, Habitat habitat, Vector3 pos, float hp, GameObject visual, CreatureData data = null)
+        {
+            if (data == null)
+            {
+                data = ScriptableObject.CreateInstance<CreatureData>();
+                data.displayName = name; data.habitat = habitat; data.grade = Grade.Rare; data.sizeClass = SizeClass.M; data.visualLength = 1f;
+            }
+            var go = new GameObject(name);
+            go.transform.position = pos;
+            var rb = go.AddComponent<Rigidbody>(); rb.isKinematic = true; rb.interpolation = RigidbodyInterpolation.Interpolate;
+            var col = go.AddComponent<BoxCollider>(); col.isTrigger = true;
+            visual.transform.SetParent(go.transform, false);
+            FitBox(go, col);
+            var c = go.AddComponent<Creature>();
+            c.Init(data, 1f / Creature.VisualScale, SizeTier.Normal);
+            c.size = 1f; c.maxHp = hp; c.hp = hp; c.persistent = true; c.questNPC = true; c.name = name;
+            FitBox(go, col);
+            go.transform.rotation = Quaternion.Euler(0f, Random.Range(0f, 360f), 0f);
+            return c;
+        }
+
+        /// 모델을 몸 가운데가 중심점이 되게 옮김 → 생선처럼 굴러도 땅에 안 박히고, 시체를 물면 몸 가운데를 묾
+        static void CenterPivot(Creature c)
+        {
+            var model = c.transform.Find("Visual/Model");
+            if (model == null) return;
+            var rs = model.GetComponentsInChildren<Renderer>(); if (rs.Length == 0) return;
+            Bounds b = rs[0].bounds; foreach (var r in rs) b.Encapsulate(r.bounds);
+            float cy = b.center.y - c.transform.position.y;
+            model.position -= Vector3.up * cy;
+            c.transform.position += Vector3.up * cy;
+            var box = c.GetComponent<BoxCollider>(); if (box != null) FitBox(c.gameObject, box);
+            c.RefitBody();
+        }
+
+        static void FitBox(GameObject go, BoxCollider col)
+        {
+            var rs = go.GetComponentsInChildren<Renderer>();
+            if (rs.Length == 0) return;
+            var keep = go.transform.rotation; go.transform.rotation = Quaternion.identity;
+            var b = rs[0].bounds; foreach (var r in rs) b.Encapsulate(r.bounds);
+            var ls = go.transform.lossyScale;
+            col.center = go.transform.InverseTransformPoint(b.center);
+            col.size = new Vector3(b.size.x / ls.x, b.size.y / ls.y, b.size.z / ls.z);
+            go.transform.rotation = keep;
+        }
+
+        static T AddBrain<T>(Creature c) where T : QuestBrain
+        {
+            var b = c.gameObject.AddComponent<T>(); b.C = c; c.brain = b; return b;
+        }
+
+        static QuestNPC AddTalk(GameObject go, string name, System.Action talk, System.Func<bool> can = null)
+        {
+            var n = go.AddComponent<QuestNPC>(); n.npcName = name; n.talk = talk; n.canTalk = can; n.range = 3.5f; return n;
+        }
+
+        /// 싸우지 않는 NPC (안내인·선장)
+        static GameObject StaticNPC(string name, GameObject visual, Vector3 pos, Vector3 faceTo)
+        {
+            var go = new GameObject(name);
+            go.transform.position = pos;
+            Vector3 d = faceTo - pos; d.y = 0f;
+            if (d.sqrMagnitude > 0.01f) go.transform.rotation = Quaternion.LookRotation(d);
+            visual.transform.SetParent(go.transform, false);
+            var col = go.AddComponent<CapsuleCollider>(); col.center = new Vector3(0f, 0.9f, 0f); col.height = 1.8f; col.radius = 0.35f;
+            // 모델 크기에 맞춤 (크게 키운 NPC 도 몸에 딱 맞게 → 물건이 보이지 않는 머리 위 판정에 걸리지 않음)
+            var rs = visual.GetComponentsInChildren<Renderer>();
+            if (rs.Length > 0)
+            {
+                Bounds b = rs[0].bounds; foreach (var r in rs) b.Encapsulate(r.bounds);
+                Vector3 lc = go.transform.InverseTransformPoint(b.center);
+                float h = b.size.y, rad = Mathf.Clamp(Mathf.Min(b.extents.x, b.extents.z) * 0.6f, 0.2f, h * 0.5f);
+                col.center = new Vector3(0f, lc.y, 0f); col.height = Mathf.Max(h, rad * 2f); col.radius = rad;
+            }
+            return go;
+        }
+
+        [Tooltip("안내인 모델 (비우면 Resources/NPC/NPC1_Guide 를 씀, 그것도 없으면 임시 모양)")] public GameObject guideModel;
+        GameObject GuideVisual()
+        {
+            var m = guideModel != null ? guideModel : Resources.Load<GameObject>("NPC/NPC1_Guide");
+            if (m == null) return Humanoid(new Color(0.35f, 0.6f, 0.35f), new Color(0.95f, 0.8f, 0.65f), new Color(0.9f, 0.8f, 0.45f), true);
+            var v = Instantiate(m); v.name = "Visual"; return v;
+        }
+
+        // ================= 1번 섬 · 3번(고래섬): 안내인 =================
+        void SpawnGuide(int island)
+        {
+            Vector3 c = IslandCenter(island);
+            Vector3 pos = LandPoint(c, 2f, IslandRadius(island) * 0.4f);
+            var spot = NPCSpot.Find(island, "안내인"); // 씬에 정해둔 자리가 있으면 그 자리·방향에 서 있음
+            if (spot != null) pos = spot.transform.position;
+            var npc = StaticNPC("안내인", GuideVisual(), pos, c + Vector3.forward * 30f);
+            if (spot != null) npc.transform.rotation = Quaternion.Euler(0f, spot.transform.eulerAngles.y, 0f);
+            if (island == 0) AddTalk(npc, "안내인", () => TalkGuide0(npc.transform.position));
+            else AddTalk(npc, "안내인", () => TalkGuide3(npc.transform.position));
+            var qn = npc.GetComponent<QuestNPC>(); // 씬에 정해둔 대화 카메라 자리
+            if (spot != null && qn != null) { var tc = spot.GetComponentInChildren<TalkCameraSpot>(); if (tc != null) qn.talkCamera = tc.transform; }
+            GM.Toast(island == 0 ? "1번 섬에 누군가 있다" : "고래섬에 낯익은 얼굴이 있다");
+        }
+
+        void TalkGuide0(Vector3 at)
+        {
+            if (cleared[0])
+            {
+                if (RegiveBait(0, "안내인", at)) return;
+                Say("안내인", "고마워! 덕분에 이 섬을 나갈 수 있겠어.");
+                return;
+            }
+            if (GM.coins >= guideMoney)
+            {
+                GM.coins -= guideMoney;
+                GM.Changed();
+                GM.Toast("돈 " + guideMoney.ToString("N0") + "원을 줬다");
+                SayThen("안내인", () => { GiveBait(at, 0); Clear(0); }, "고마워! 이건 내 선물이야.");
+                return;
+            }
+            SayThen("안내인", () => GM.Toast("안내인에게 돈 " + guideMoney.ToString("N0") + "원을 가져다주자 (지금 " + GM.coins.ToString("N0") + "원)"),
+                "돈이 없어서 이 섬에서 나갈 수 없어", "돈을 좀 가져다 줘");
+        }
+
+        void TalkGuide3(Vector3 at)
+        {
+            if (cleared[3]) { if (!RegiveBait(3, "안내인", at)) Say("안내인", "크하하, 또 보자고."); return; }
+            if (whaleStage == 0)
+            {
+                SayThen("안내인", () => { GiveHarpoon(at); SpawnWhales(); whaleStage = 1; },
+                    "아 또 보는군, 우선 이걸 받고 나를 도와줘", "이 근처 고래들을 전부 잡아줘. 작살을 맞추면 1초 뒤에 터진다고.");
+                return;
+            }
+            if (whalesAlive > 0)
+            {
+                if (!HasHarpoon()) { SayThen("안내인", () => GiveHarpoon(at), "작살을 잃어버렸나? 하나 더 주지."); return; }
+                Say("안내인", "고래가 아직 " + whalesAlive + "마리 남았어.");
+                return;
+            }
+            SayThen("안내인", () => { RemoveHarpoons(); GiveBait(at, 3); Clear(3); }, "크하하, 역시 매번 고맙다니까");
+        }
+
+        // ================= 2번 인어섬 =================
+        void SpawnMermaid()
+        {
+            Vector3 c = IslandCenter(1);
+            var spot = NPCSpot.Find(1, "인어"); // 씬에 정해둔 자리
+            Vector3 pos = spot != null ? spot.transform.position : LandPoint(c, 2f, IslandRadius(1) * 0.4f);
+            mermaid = SpawnNPC("인어", Habitat.Land, pos, 300f, ModelVisual("NPC_Mermaid", UglyMermaid));
+            if (spot != null) mermaid.transform.rotation = Quaternion.Euler(0f, spot.transform.eulerAngles.y, 0f);
+            if (spot != null) { var idle = mermaid.GetComponentInChildren<NPCIdle>(); if (idle != null) foreach (var st in spot.GetComponentsInChildren<Transform>(true)) if (st.name == "앉는 자리") idle.seat = st; } // 바위에 걸터앉음
+            CenterPivot(mermaid); mermaid.flopVigor = 2.5f; // 인어는 일반 생선보다 훨씬 활발하게 팔딱
+
+            var b = AddBrain<MermaidBrain>(mermaid); b.home = c;
+            var mq = AddTalk(mermaid.gameObject, "인어", TalkMermaid, () => mermaid != null && !mermaid.dead && !b.fighting);
+            mq.talkCamera = SpotCam(spot);
+            GM.Toast("인어섬에서 노랫소리가 들린다...");
+        }
+
+        void TalkMermaid()
+        {
+            var at = mermaid.transform.position;
+            switch (mermaidRoute)
+            {
+                case MermaidRoute.None:
+                    if (DialogUI.I != null)
+                        DialogUI.I.Choice("인어", "왕자님을 찾아줘...", "수락", "거절",
+                            () => { mermaidRoute = MermaidRoute.Accepted; SayThen("인어", () => GiveMapItem(PrinceMap, at), "고마워... 왕자님은 저 멀리 섬에 있어.", "이 지도를 따라가서 꼭 데려와 줘."); },
+                            () => { mermaidRoute = MermaidRoute.Refused; SayThen("인어", () => mermaid.GetComponent<MermaidBrain>().StartFight(), "너도 우리를 방해하는거야?"); });
+                    break;
+                case MermaidRoute.Accepted:
+                    if (TakePlayerItem(ItemKind.Prince))
+                    {
+                        mermaidRoute = MermaidRoute.Done;
+                        SayThen("인어", () => { GiveBait(at, 1); Clear(1); }, "호호 고마워");
+                    }
+                    else Say("인어", "왕자님을 데려와 줘...");
+                    break;
+                default: if (!RegiveBait(1, "인어", at)) Say("인어", "호호..."); break;
+            }
+        }
+
+        public void OnMermaidKilled(Vector3 at)
+        {
+            GiveMapItem(PrinceMap, at);
+            GM.Toast("인어를 물리쳤다! 지도가 떨어졌다");
+        }
+
+        void SpawnPrince()
+        {
+            princeSpawned = true;
+            Vector3 pos = LandPoint(princeIsland, 6f, 9f); // 가운데 큰 바위 위는 못 올라가니 바위 둘레에
+            var prince = SpawnNPC("왕자", Habitat.Land, pos, 100f, Humanoid(new Color(0.25f, 0.4f, 0.9f), new Color(0.98f, 0.85f, 0.75f), new Color(1f, 0.82f, 0.2f)));
+            var p = GM.player;
+            float hp = Mathf.Max(30f, (p != null ? p.ShakeDps : 20f) * 3f); // 5번 정도 물고 흔들면 기절
+            prince.maxHp = hp; prince.hp = hp;
+            var b = AddBrain<PrinceBrain>(prince); b.home = princeIsland;
+            AddTalk(prince.gameObject, "왕자", () => TalkPrince(prince), () => prince != null && !prince.dead);
+        }
+
+        void TalkPrince(Creature prince)
+        {
+            if (mermaidRoute == MermaidRoute.Refused)
+            {
+                if (cleared[1]) { if (!RegiveBait(1, "왕자", prince.transform.position)) Say("왕자", "정말 고마워!"); return; }
+                SayThen("왕자", () => { GiveBait(prince.transform.position, 1); Clear(1); }, "인어에게서 날 구해줬구나!", "고마워! 이건 내 선물이야.");
+                return;
+            }
+            SayThen("왕자", () => { var b = prince.GetComponent<PrinceBrain>(); if (b != null) b.runAway = true; }, "싫어! 싫어!");
+        }
+
+        // ================= 3번 해적섬 =================
+        Vector3 pirateCenter;
+        GameObject captain;
+
+        void SpawnPirates()
+        {
+            pirateCenter = IslandCenter(2);
+            float r = IslandRadius(2);
+            float a = Random.Range(0f, 360f);
+            Vector3 camp = LandPoint(pirateCenter, 2f, r * 0.3f, a);
+            crew.Clear();
+            // 씬에 정해둔 선원 자리가 있으면 그 자리·방향에 (자리보다 선원이 많으면 남는 선원은 자리 근처에)
+            var crewSpots = NPCSpot.FindAll(2, "해적 선원");
+            if (crewSpots.Count > 0) { camp = Vector3.zero; foreach (var sp in crewSpots) camp += sp.transform.position; camp /= crewSpots.Count; }
+            for (int i = 0; i < crewCount; i++)
+            {
+                Vector3 pos = crewSpots.Count == 0 ? LandPoint(camp, 1.5f, 4f)
+                    : (i < crewSpots.Count ? crewSpots[i].transform.position : LandPoint(crewSpots[i % crewSpots.Count].transform.position, 1f, 2.5f));
+                var c = SpawnNPC("해적 선원", Habitat.Land, pos, 150f, ModelVisual("NPC_PirateCrew", () => Humanoid(new Color(0.55f, 0.4f, 0.28f), new Color(0.9f, 0.75f, 0.6f), new Color(0.8f, 0.15f, 0.15f))));
+                if (i < crewSpots.Count) c.transform.rotation = Quaternion.Euler(0f, crewSpots[i].transform.eulerAngles.y, 0f);
+                var b = AddBrain<CrewBrain>(c); b.home = pirateCenter;
+                crew.Add(b);
+                AddTalk(c.gameObject, "해적 선원", TalkCrew, () => !pirateFight);
+            }
+            crewAlive = crewCount;
+            var capSpot = NPCSpot.Find(2, "선장"); // 씬에 정해둔 선장 자리
+            Vector3 cp = capSpot != null ? capSpot.transform.position : LandPoint(pirateCenter, r * 0.45f, r * 0.7f, (a + 180f) % 360f);
+            var capVis = ModelVisual("NPC_PirateCaptain", () =>
+            {
+                var pv = Humanoid(new Color(0.12f, 0.12f, 0.15f), new Color(0.9f, 0.75f, 0.6f), new Color(0.1f, 0.1f, 0.1f), true);
+                pv.transform.localPosition = new Vector3(0f, -0.35f, 0f); // 앉아 있음 (임시 모양)
+                Placeholder.Part(PrimitiveType.Cube, pv.transform, new Vector3(0f, 0.15f, -0.1f), new Vector3(0.7f, 0.3f, 0.7f), new Color(0.45f, 0.3f, 0.18f));
+                return pv;
+            });
+            captain = StaticNPC("선장", capVis, cp, camp);
+            if (capSpot != null) captain.transform.rotation = Quaternion.Euler(0f, capSpot.transform.eulerAngles.y, 0f);
+            var cq = AddTalk(captain, "선장", TalkCaptain);
+            cq.talkCamera = SpotCam(capSpot);
+            GM.Toast("해적섬에 해적들이 있다");
+        }
+
+        void TalkCrew()
+        {
+            SayThen("해적 선원", StartPirateFight, "바다거북스프이야기를 알고있나?", "우리 선장이 밥을 먹지않아..", "뭐라도 먹여야해.");
+        }
+
+        public void StartPirateFight()
+        {
+            if (pirateFight) return;
+            pirateFight = true;
+            foreach (var b in crew) if (b != null && b.C != null && !b.C.dead) b.StartFight();
+            GM.Toast("해적 선원들이 덤벼든다!");
+        }
+
+        public void OnCrewKilled()
+        {
+            crewAlive = Mathf.Max(0, crewAlive - 1);
+            if (crewAlive == 0) GM.Toast("선원들을 모두 물리쳤다! 선장에게 말을 걸어보자");
+        }
+
+        void TalkCaptain()
+        {
+            if (cleared[2] && RegiveBait(2, "선장", captain.transform.position)) return;
+            if (crewAlive > 0 || cleared[2]) { Say("선장", "......"); return; }
+            SayThen("선장", () => { GiveBait(captain.transform.position, 2); Clear(2); }, "인간이길 포기한 자들이다...");
+        }
+
+        // ================= 4번 고래섬 =================
+        void GiveHarpoon(Vector3 at)
+        {
+            var w = GM.SpawnShopItem(harpoonItem, GiftPoint(at));
+            if (w != null && w.rb != null) w.rb.linearVelocity = Vector3.up * 3f;
+            GM.Toast("고래용 작살을 받았다! 인벤토리에 넣었다가 꺼내서 좌클릭으로 쏴요");
+        }
+
+        void SpawnWhales()
+        {
+            Vector3 c = IslandCenter(3);
+            float R = IslandRadius(3) + 30f;
+            whalesAlive = 0;
+            for (int i = 0; i < whaleCount; i++)
+            {
+                float ang = i * Mathf.PI * 2f / whaleCount;
+                Vector3 pos = c + new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang)) * R;
+                pos.y = (Spawner.I != null ? Spawner.I.WaterY : Sea.Level) - 1.5f;
+                if (whaleData == null || Spawner.I == null) break;
+                var w = Spawner.I.Spawn(whaleData, pos, 1f, SizeTier.Normal);
+                w.persistent = true; w.questNPC = true;
+                var b = AddBrain<WhaleBrain>(w); b.center = c; b.radius = R + Random.Range(-5f, 10f); b.angle = ang; b.dir = Random.value < 0.5f ? 1f : -1f;
+                whalesAlive++;
+            }
+            GM.Toast("고래 " + whalesAlive + "마리가 나타났다!");
+        }
+
+        public void OnWhaleKilled()
+        {
+            whalesAlive = Mathf.Max(0, whalesAlive - 1);
+            GM.Toast(whalesAlive > 0 ? "고래를 잡았다! 남은 고래 " + whalesAlive + "마리" : "고래를 모두 잡았다! 안내인에게 가 보자");
+        }
+
+        bool HasHarpoon()
+        {
+            var inter = GM.player != null ? GM.player.GetComponent<PelicanInteractor>() : null;
+            var inv = GM.player != null ? GM.player.GetComponent<PelicanInventory>() : null;
+            if (inter != null && inter.heldItem != null && inter.heldItem.kind == ItemKind.Harpoon) return true;
+            if (inv != null) foreach (var s in inv.slots) if (s != null && s.kind == ItemKind.Harpoon) return true;
+            foreach (var w in WorldItem.All) if (w != null && w.kind == ItemKind.Harpoon) return true;
+            return false;
+        }
+
+        /// 작살 회수: 들고 있든, 인벤토리든, 어디 던져놨든 다 없앰
+        void RemoveHarpoons()
+        {
+            while (TakePlayerItem(ItemKind.Harpoon)) { }
+            foreach (var w in new List<WorldItem>(WorldItem.All)) if (w != null && w.kind == ItemKind.Harpoon) Destroy(w.gameObject);
+            GM.Toast("작살을 돌려줬다");
+        }
+
+        // ================= 5번 펠리컨 섬 =================
+        Vector3 pelicanCenter;
+
+        void SpawnPelicans()
+        {
+            pelicanCenter = IslandCenter(4);
+            float r = IslandRadius(4);
+            Vector3 top = Summit(pelicanCenter, r * 0.8f);
+            babyData = ScriptableObject.CreateInstance<CreatureData>();
+            babyData.displayName = "작은 펠리컨"; babyData.habitat = Habitat.Land; babyData.grade = Grade.Uncommon; babyData.visualLength = 0.6f;
+            var p = GM.player;
+            for (int i = 0; i < babyCount; i++)
+            {
+                Vector3 pos = LandPoint(pelicanCenter, r * 0.2f, r * 0.75f);
+                var c = SpawnNPC("작은 펠리컨", Habitat.Land, pos, 40f, PelicanVisual(0.45f), babyData);
+                float hp = Mathf.Max(30f, (p != null ? p.ShakeDps : 20f) * 2f);
+                c.maxHp = hp; c.hp = hp;
+                var b = AddBrain<BabyPelicanBrain>(c); b.home = pos; b.center = pelicanCenter;
+            }
+            mother = SpawnNPC("어미 펠리컨", Habitat.Land, top, 500f, PelicanVisual(p != null ? p.size : 1f));
+            var mb = AddBrain<MotherPelicanBrain>(mother); mb.home = top; mb.center = pelicanCenter;
+            AddTalk(mother.gameObject, "어미 펠리컨", TalkMother, () => mother != null && !mother.dead && !motherFight);
+            GM.Toast("펠리컨 섬의 작은 펠리컨들이 덤벼든다!");
+        }
+
+        public void ScaleMother(Creature c, float s)
+        {
+            var vis = c.transform.Find("Visual");
+            if (vis != null) { vis.SetParent(null, false); Destroy(vis.gameObject); } // 크기 맞출 때 예전 모양이 안 섞이게 먼저 떼어냄
+            var v = PelicanVisual(s);
+            v.transform.SetParent(c.transform, false);
+            var col = c.GetComponent<BoxCollider>();
+            if (col != null) FitBox(c.gameObject, col);
+        }
+
+        void TalkMother()
+        {
+            if (babiesDelivered < babyCount) { Say("어미 펠리컨", "아이들을 데려오렴... (" + babiesDelivered + "/" + babyCount + ")"); return; }
+            SayThen("어미 펠리컨", () =>
+            {
+                motherFight = true;
+                mother.GetComponent<MotherPelicanBrain>().StartFight();
+                GM.Toast("펠리컨 게임 시작!");
+            }, "둥지가 깔끔해졌구나", "펠리컨들의 습성을 알고 있어?", "펠리컨의 둥지는 한 마리만 있어야해, 약하면 자연스럽게 도태 당하고 먹히는거지", "이게 바로 펠리컨 게임이란다", "펠리컨 게임을 시작하자");
+        }
+
+        public void OnMotherKilled(Vector3 at)
+        {
+            GM.Toast("펠리컨 게임에서 이겼다!");
+            Clear(4);
+            EndingScreen.Show(); // 마지막 섬: 보상 없이 엔딩
+        }
+
+        void Update()
+        {
+            // 작은 펠리컨 시체(또는 물고 있는 것)를 어미 근처로 가져오면 인정
+            if (babyData == null || mother == null || mother.dead || babiesDelivered >= babyCount) return;
+            Vector3 mp = mother.transform.position;
+            foreach (var w in new List<WorldItem>(WorldItem.All))
+            {
+                if (w == null || w.kind != ItemKind.Corpse || w.creature == null || w.creature.data != babyData) continue;
+                Vector3 d = w.transform.position - mp; d.y = 0f;
+                if (d.magnitude > deliverRange) continue;
+                Destroy(w.gameObject);
+                babiesDelivered++;
+                GM.Toast("작은 펠리컨을 데려왔다 (" + babiesDelivered + "/" + babyCount + ")" + (babiesDelivered >= babyCount ? " 어미에게 말을 걸어보자" : ""));
+            }
+        }
+
+        // ================= 공용 =================
+        /// 펠리컨이 물고 있거나 인벤토리에 있는 그 종류의 물건 하나를 가져감
+        public bool TakePlayerItem(ItemKind kind)
+        {
+            var pl = GM.player;
+            if (pl == null) return false;
+            var inter = pl.GetComponent<PelicanInteractor>();
+            if (inter != null && inter.heldItem != null && inter.heldItem.kind == kind)
+            {
+                var w = inter.heldItem; inter.heldItem = null; inter.handGrab = false; Destroy(w.gameObject); return true;
+            }
+            var inv = pl.GetComponent<PelicanInventory>();
+            if (inv != null)
+                for (int i = 0; i < inv.slots.Length; i++)
+                    if (inv.slots[i] != null && inv.slots[i].kind == kind) { var w = inv.slots[i]; inv.slots[i] = null; Destroy(w.gameObject); return true; }
+            return false;
+        }
+    }
+}

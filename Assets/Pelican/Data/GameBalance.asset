@@ -1,0 +1,199 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 54210db9e03f4464d8d8dcefb4234c9f, type: 3}
+  m_Name: GameBalance
+  m_EditorClassIdentifier: Assembly-CSharp::Pelican.GameBalance
+  gradePrice:
+  - 40
+  - 100
+  - 250
+  - 700
+  - 2500
+  - 10000
+  gradeHunger:
+  - 8
+  - 15
+  - 25
+  - 40
+  - 70
+  - 120
+  gradeHp:
+  - 60
+  - 135
+  - 270
+  - 750
+  - 2100
+  - 3000
+  sizeClassMult:
+  - 0.7
+  - 1
+  - 1.4
+  tierChance:
+  - 0
+  - 0.08
+  - 0.02
+  - 0.002
+  rainTierMultiplier: 2
+  tierPriceMult:
+  - 1
+  - 1.5
+  - 3
+  - 10
+  tierHpMult:
+  - 1
+  - 1.3
+  - 1.6
+  - 2
+  tierSizeRange:
+  - {x: 0.8, y: 1.2}
+  - {x: 1.3, y: 1.6}
+  - {x: 1.7, y: 2.2}
+  - {x: 2.5, y: 3}
+  retryPenalty: 0.1
+  retryPenaltyFloor: 0.5
+  gunPenalty: 0.4
+  cookBonus: 0.3
+  vomitPenalty: 0.1
+  cookTime: 5
+  holdTime: 3
+  maxAttempts: 5
+  struggleGrace: 0.5
+  struggleBaseRate: 0.05
+  struggleRefKillTime: 3
+  struggleToughnessClamp: {x: 0.3, y: 1}
+  struggleRatePerMeter: 0.004
+  escapeSpeedMult: 5
+  escapeDuration: 7
+  escapeMaxVsPelican: 0.75
+  pelicanHp:
+  - 100
+  - 250
+  - 400
+  - 550
+  - 700
+  pelicanHunger:
+  - 100
+  - 150
+  - 200
+  - 300
+  - 400
+  shakeDps:
+  - 20
+  - 50
+  - 90
+  - 140
+  - 200
+  growthToNext:
+  - 1500
+  - 4000
+  - 10000
+  - 25000
+  baseInventory: 5
+  hungerDecay: 1
+  eatHungerMult: 1.5
+  starveDamage: 2
+  fullRegen: 2
+  fullHungerHoldTime: 20
+  halfHungerRegen: 1
+  gradeOnePercentLevel: 000000000000000003000000070000001400000028000000
+  gradeTargetAt100:
+  - 0.1
+  - 0.13
+  - 0.22
+  - 0.18
+  - 0.12
+  - 0.25
+  gradeCurveExp:
+  - 1
+  - 1
+  - 1.5
+  - 1.5
+  - 1.7
+  - 2
+  commonShareAt1: 0.7
+  upgradeAt1: 20
+  upgradeAt50: 50
+  upgradeAt99: 300
+  earlyCurveExp: 0.8
+  maxIslandLevel: 100
+  eagleInterval: 300
+  rainInterval: 1800
+  rainDuration: 60
+  shipInterval: 600
+  shipStay: 300
+  eagleHp: 360
+  eagleFleeDamage: 100
+  eagleFleeChance: 0.3
+  eaglePeckInterval: 2
+  eaglePecksToKill1x: 6
+  sniperListChance: 0.1
+  shopSlots: 9
+  gambleMultipliers:
+  - 0
+  - 0.5
+  - 2
+  - 3
+  - 4
+  - 5
+  - 10
+  - -1
+  gambleChances:
+  - 20
+  - 20
+  - 30
+  - 10
+  - 5
+  - 3
+  - 1
+  - 10
+  boatSpeed: 15
+  questIslandDistance:
+  - 900
+  - 1580
+  - 2260
+  - 2920
+  - 3600
+  zoneGradeWeights:
+  - 60
+  - 25
+  - 9
+  - 4
+  - 1.5
+  - 0.5
+  zoneTopGradeBoost: 3
+  boatHomeNavDistance: 100
+  chestMoneyMin:
+  - 1000
+  - 2000
+  - 4000
+  - 7000
+  chestMoneyMax:
+  - 2000
+  - 4000
+  - 7000
+  - 10000
+  chestChances:
+  - 60
+  - 25
+  - 12
+  - 3
+  steroidGrowth: 0.08
+  wormDuration: 20
+  wormFishCount: 3
+  wormZoneBonus: 0
+  wormTierMult: 1.2
+  bombRadius: 6
+  bombDamage: 300
+  bombFuse: 2
+  chestFarDistance: 3000
+  chestNearMult: 0.25
+  chestFarMult: 2.5

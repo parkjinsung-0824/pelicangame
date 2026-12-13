@@ -1,0 +1,40 @@
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+
+namespace Pelican
+{
+    /// ESC 메뉴: 컬렉션 / 옵션 / 게임종료. 싱글은 일시정지, 멀티는 계속 진행.
+    public class PauseMenu : MonoBehaviour
+    {
+        public GameObject root;
+        public GameObject optionsRoot;
+        public Button collectionButton, optionsButton, quitButton, optionsCloseButton;
+        public CollectionUI collection;
+        public ShopUI shop;
+        public string mainMenuScene = "MainMenu";
+
+        void Start()
+        {
+            root.SetActive(false);
+            optionsRoot.SetActive(false);
+            collectionButton.onClick.AddListener(() => { root.SetActive(false); collection.Open(); });
+            optionsButton.onClick.AddListener(() => { root.SetActive(false); optionsRoot.SetActive(true); });
+            optionsCloseButton.onClick.AddListener(() => { optionsRoot.SetActive(false); root.SetActive(true); });
+            quitButton.onClick.AddListener(() => { Time.timeScale = 1f; SceneManager.LoadScene(mainMenuScene); });
+        }
+
+        void Update()
+        {
+            var k = Keyboard.current;
+            if (k == null || !k.escapeKey.wasPressedThisFrame) return;
+            if (collection != null && collection.IsOpen) { collection.Close(); return; }
+            if (shop != null && shop.IsOpen) { shop.Close(); return; }
+            if (optionsRoot.activeSelf) { optionsRoot.SetActive(false); root.SetActive(true); return; }
+            bool open = !root.activeSelf;
+            root.SetActive(open);
+            GameManager.I.SetUI(open, true);
+        }
+    }
+}

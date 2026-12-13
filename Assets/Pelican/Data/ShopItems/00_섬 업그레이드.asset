@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8e8d1e38a45ed40429045973a7e66f45, type: 3}
+  m_Name: "00_\uC12C \uC5C5\uADF8\uB808\uC774\uB4DC"
+  m_EditorClassIdentifier: Assembly-CSharp::Pelican.ShopItemData
+  displayName: Island Upgrade
+  description: Upgrades your home island.
+  kind: 8
+  priceRareUnits: 20
+  fixedPrice: 0
+  limitPerVisit: 1
+  alwaysListed: 1
+  listChance: 1
+  boatSpeed: 15
+  boatStyle: 0
+  seats: 1
+  seatPositions: []
+  draft: 0.15
+  modelScale: {x: 1, y: 1, z: 1}
+  ammoFor: 5
+  prefab: {fileID: 0}
+  icon: {fileID: 0}

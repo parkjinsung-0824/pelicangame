@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8e8d1e38a45ed40429045973a7e66f45, type: 3}
+  m_Name: "17_12\uAC8C\uC774\uC9C0\uD0C4\uC57D"
+  m_EditorClassIdentifier: Assembly-CSharp::Pelican.ShopItemData
+  displayName: 12ga Shells
+  description: One magazine for the shotgun.
+  kind: 20
+  priceRareUnits: 8
+  fixedPrice: 800
+  limitPerVisit: 1
+  alwaysListed: 1
+  listChance: 1
+  boatSpeed: 15
+  boatStyle: 0
+  seats: 1
+  seatPositions: []
+  draft: 0.15
+  modelScale: {x: 1, y: 1, z: 1}
+  ammoFor: 6
+  prefab: {fileID: 7229956327788965035, guid: 5af9d5db03e0f7b4081f784c6b1c6232, type: 3}
+  icon: {fileID: 21300000, guid: 2a515f11f8fa9ef42b51f9d9626f33d9, type: 3}

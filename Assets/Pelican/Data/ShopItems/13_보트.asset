@@ -1,0 +1,32 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8e8d1e38a45ed40429045973a7e66f45, type: 3}
+  m_Name: "13_\uBCF4\uD2B8"
+  m_EditorClassIdentifier: Assembly-CSharp::Pelican.ShopItemData
+  displayName: Jet Ski
+  description: Fast. Very fast.
+  kind: 13
+  priceRareUnits: 50
+  fixedPrice: 5000
+  limitPerVisit: 1
+  alwaysListed: 1
+  listChance: 1
+  boatSpeed: 25
+  boatStyle: 1
+  seats: 1
+  seatPositions:
+  - {x: 0, y: 0.83, z: -0.15}
+  draft: 0.35
+  modelScale: {x: 0.85, y: 0.85, z: 0.68}
+  ammoFor: 5
+  prefab: {fileID: 8500439942797598060, guid: 66ece6e30d389e2409026096d607e2a9, type: 3}
+  icon: {fileID: 21300000, guid: cc82641f4fb2d7e4586dee891b8d3e07, type: 3}
